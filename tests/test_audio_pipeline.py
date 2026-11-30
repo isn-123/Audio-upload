@@ -49,6 +49,8 @@ import generate_and_upload as gau
 import hf_uploader
 import matrix_scheduler
 import stitch_and_upload as sau
+import telegram_tracker
+import telegram_uploader as tu
 
 
 def _make_sine_wav_bytes(duration_sec: float = 0.6, sample_rate: int = 48000, freq: float = 220.0, amp: int = 8000) -> bytes:
@@ -294,6 +296,168 @@ class TestSchedulerCoverageAndStitching(unittest.TestCase):
                         content = f.read()
                     for tok in forbidden:
                         self.assertNotIn(tok, content, f"Hardcoded token prefix {tok} found in {path}")
+
+
+class TestPresentationAndTelegramPolish(unittest.TestCase):
+    def test_sanitize_filename_component_and_subtitle_extraction(self):
+        self.assertEqual(
+            ag.sanitize_filename_component("Chapter 1: A Fictional Story"),
+            "Chapter 1 - A Fictional Story",
+        )
+        self.assertEqual(
+            ag.extract_episode_subtitle("Chapter 1: A Fictional Story"),
+            "A Fictional Story",
+        )
+        self.assertEqual(
+            ag.extract_episode_subtitle("Volume 1 - Chapter 12: Silent Blade"),
+            "Silent Blade",
+        )
+
+    def test_wrap_text_lines_avoids_truncation_for_cover_titles(self):
+        title = "THE NAMELESS EXTRA I PROOFREAD THIS WORLD"
+        lines, fits = ag.wrap_text_lines(title, lambda s: len(s) * 18, max_width=470, max_lines=3)
+        self.assertTrue(fits)
+        self.assertLessEqual(len(lines), 3)
+        self.assertFalse(any(ln.endswith("...") for ln in lines))
+
+        too_long = " ".join(["WORD"] * 20)
+        lines2, fits2 = ag.wrap_text_lines(too_long, lambda s: len(s) * 18, max_width=200, max_lines=2)
+        self.assertFalse(fits2)
+        self.assertEqual(len(lines2), 2)
+        self.assertTrue(lines2[-1].endswith("..."))
+
+    def test_tracker_suppresses_manual_badge_and_clears_cancel_button(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tracker = telegram_tracker.TelegramTracker()
+            tracker.token = "bot-tok"
+            tracker.chat_id = "12345"
+            tracker._state_file = os.path.join(tmp, "tracker.json")
+            tracker._message_id = None
+
+            with patch.object(
+                tracker,
+                "_api_call",
+                return_value={"ok": True, "result": {"message_id": 77}},
+            ) as mock_api:
+                tracker.start_job("The Nameless Extra", "Chapter 1", runner_id=1, batch_label="Manual")
+                start_payload = mock_api.call_args_list[-1].args[1]
+                self.assertEqual(start_payload["parse_mode"], "HTML")
+                self.assertNotIn("(Manual)", start_payload["text"])
+                self.assertLessEqual(len(telegram_tracker.DIVIDER), 16)
+
+                tracker.complete_hf_job("The Nameless Extra", "1", aud_size=8.97)
+                done_method, done_payload = mock_api.call_args_list[-1].args
+                self.assertEqual(done_method, "editMessageText")
+                self.assertEqual(done_payload["reply_markup"], {"inline_keyboard": []})
+                self.assertNotIn("(Manual)", done_payload["text"])
+                self.assertNotIn("aria2c", done_payload["text"])
+
+    def test_dispatch_hf_sends_single_release_card_with_buttons_and_audio_tags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            audio_p = os.path.join(tmp, "The Nameless Extra - Chapter 1 - A Fictional Story.opus")
+            cover_p = os.path.join(tmp, "The Nameless Extra - Chapter 1 - A Fictional Story_cover.jpg")
+            srt_p = os.path.join(tmp, "The Nameless Extra - Chapter 1 - A Fictional Story_subtitles.srt")
+            lrc_p = os.path.join(tmp, "The Nameless Extra - Chapter 1 - A Fictional Story_subtitles.lrc")
+            sub_p = os.path.join(tmp, "The Nameless Extra - Chapter 1 - A Fictional Story_subtitles.json")
+            for p in (audio_p, cover_p, srt_p, lrc_p, sub_p):
+                with open(p, "wb") as f:
+                    f.write(b"test")
+
+            fake_hf_res = {
+                "audio": {"download_url": "https://dl.example/aud.opus", "direct_url": "https://hf.example/aud", "size_mb": 8.97},
+                "cover": {"download_url": "https://dl.example/cov.jpg", "size_mb": 0.35},
+                "srt": {"download_url": "https://dl.example/sub.srt"},
+                "lrc": {"download_url": "https://dl.example/sub.lrc"},
+                "subtitles": {"download_url": "https://dl.example/sub.json", "size_mb": 0.03},
+            }
+
+            with patch.dict(os.environ, {"HF_TOKEN": "tok-test"}, clear=False), \
+                 patch("hf_uploader.upload_bundle_to_hf", return_value=fake_hf_res), \
+                 patch("generate_and_upload.bundle_to_output", return_value=[]), \
+                 patch("generate_and_upload.notify_hf_complete") as mock_done, \
+                 patch("generate_and_upload.send_telegram_photo", return_value=True) as mock_photo, \
+                 patch("generate_and_upload.send_telegram_message", return_value=True) as mock_msg, \
+                 patch("generate_and_upload.send_telegram_file", return_value=True) as mock_file:
+                ok = gau.dispatch_upload(
+                    audio_path=audio_p,
+                    title="The Nameless Extra I Proofread This World - Chapter 1: A Fictional Story | Audiobook",
+                    cover_path=cover_p,
+                    subtitles_path=sub_p,
+                    srt_path=srt_p,
+                    lrc_path=lrc_p,
+                    timestamps_block="00:00 Chapter 1: A Fictional Story",
+                    duration_str="16:36",
+                    upload_target="hf",
+                    series_title="The Nameless Extra I Proofread This World",
+                    chapter_range="1",
+                    runner_id=1,
+                    batch_label="Manual",
+                )
+
+            self.assertTrue(ok)
+            mock_done.assert_called_once()
+            mock_msg.assert_not_called()
+            mock_photo.assert_called_once()
+            photo_cap = mock_photo.call_args.kwargs["caption"]
+            self.assertNotIn("(Manual)", photo_cap)
+            self.assertNotIn("aria2c", photo_cap)
+            self.assertNotIn("00:00 Chapter 1", photo_cap)
+            kb = mock_photo.call_args.kwargs["reply_markup"]["inline_keyboard"]
+            self.assertEqual(len(kb), 2)
+            self.assertEqual(kb[0][0]["url"], "https://dl.example/aud.opus")
+            self.assertEqual(len(kb[1]), 4)
+
+            mock_file.assert_called_once()
+            self.assertEqual(mock_file.call_args.kwargs["title"], "Chapter 1: A Fictional Story")
+            self.assertEqual(
+                mock_file.call_args.kwargs["performer"],
+                "The Nameless Extra I Proofread This World · Shyrlo (Shynao)",
+            )
+
+    def test_send_audio_bundle_zips_companion_files_and_sets_audio_tags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            aud_p = os.path.join(tmp, "Series - Ch1.opus")
+            cov_p = os.path.join(tmp, "Series - Ch1_cover.jpg")
+            srt_p = os.path.join(tmp, "Series - Ch1_subtitles.srt")
+            lrc_p = os.path.join(tmp, "Series - Ch1_subtitles.lrc")
+            sub_p = os.path.join(tmp, "Series - Ch1_subtitles.json")
+            tl_p = os.path.join(tmp, "Series - Ch1_timeline.json")
+            for p in (aud_p, cov_p, srt_p, lrc_p, sub_p, tl_p):
+                with open(p, "wb") as f:
+                    f.write(b"data")
+
+            cmds = []
+            def fake_subproc(cmd, *args, **kwargs):
+                cmds.append(cmd)
+                return MagicMock(returncode=0, stdout='{"ok":true}')
+
+            with patch("telegram_uploader.bundle_to_output", return_value=[]), \
+                 patch("telegram_uploader.get_credentials", return_value=("bot", "123")), \
+                 patch("telegram_uploader.subprocess.run", side_effect=fake_subproc):
+                ok = tu.send_audio_bundle(
+                    audio_path=aud_p,
+                    cover_path=cov_p,
+                    subtitles_path=sub_p,
+                    srt_path=srt_p,
+                    lrc_path=lrc_p,
+                    timeline_path=tl_p,
+                    title="Chapter 1: A Fictional Story",
+                    series_title="The Nameless Extra",
+                    chapter_range="1",
+                    try_hf_fallback=False,
+                    duration_str="16:36",
+                )
+
+            self.assertTrue(ok)
+            # Photo + sendAudio + single subtitles ZIP = 3 calls instead of 6 separate bubbles
+            self.assertEqual(len(cmds), 3)
+            audio_cmd_str = " ".join(cmds[1])
+            self.assertIn("sendAudio", audio_cmd_str)
+            self.assertIn("title=Chapter 1: A Fictional Story", audio_cmd_str)
+            self.assertIn("performer=The Nameless Extra", audio_cmd_str)
+            zip_cmd_str = " ".join(cmds[2])
+            self.assertIn("sendDocument", zip_cmd_str)
+            self.assertIn("_subtitles_pack.zip", zip_cmd_str)
 
 
 if __name__ == "__main__":

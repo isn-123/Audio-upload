@@ -18,6 +18,7 @@ An automated Python suite that extracts Web Novels and Light Novels from Google 
 - **Narration-First Text Normalization**: Expands currency (`$500` -> `500 dollars`), `&`, multipliers (`10×`), `#1`, stuttered dialogue (`W-What` -> `W... What`), Roman numerals in headings/ranks, and deduplicates repeated chapter titles.
 - **Sentence-Level Synced Subtitles & Correct Tag Order**: Builds sentence-level `_subtitles.json`, `.srt`, and `.lrc` anchored to exact measured WAV chunk timings (plus optional `--align whisper`), embeds chapter markers FIRST, and cover art + LRC + transcript LAST.
 - **Fixed `ambient_mixer.py`**: Uses `normalize=0` on FFmpeg `amix` if ambient rain is explicitly enabled (defaults to `"none"` in `config.json`).
+- **Polished Cover Typography & Telegram Release Cards**: Renders word-wrapped editorial serif cover panels (preventing title overlap/truncation), cleans filenames (`:` → ` - `), removes stale `(Manual)` badges/button remnants, and uses compact HTML release cards with inline URL buttons and tagged `sendAudio` metadata.
 
 ---
 

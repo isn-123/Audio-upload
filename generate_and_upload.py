@@ -7,6 +7,7 @@ Supports single-chapter and multi-chapter compilations with parallel runner slic
 
 import argparse
 import gc
+import html
 import json
 import math
 import os
@@ -142,6 +143,64 @@ def run_command_live(cmd: list) -> int:
     return process.wait()
 
 
+def _resolve_novel_author(series_title: str, default: str = "") -> str:
+    """Resolves author from local metadata / GDrive registry when available."""
+    if not series_title or series_title == "Audiobook":
+        return default
+    try:
+        from novel_info_manager import get_novel_info
+        info = get_novel_info(series_title)
+        if info and info.get("author") and info["author"] != "Unknown Writer":
+            return info["author"]
+    except Exception:
+        pass
+    return default
+
+
+def _extract_clean_track_title(full_title: str, series_title: str, chapter_range: str) -> str:
+    """Returns a concise track title free of redundant series prefix or '| Audiobook' suffix."""
+    t = re.sub(r"\s*\|\s*Audiobook\s*$", "", str(full_title or "").strip(), flags=re.I)
+    if series_title:
+        prefix = f"{series_title} - "
+        if t.lower().startswith(prefix.lower()):
+            t = t[len(prefix):].strip()
+    return t or (f"Chapter {chapter_range}" if chapter_range else "Audiobook")
+
+
+def _build_hf_release_markup(
+    aud_dl: str = "",
+    aud_size: float = 0,
+    portal_url: str = "https://huggingface.co/spaces/ausable14/novels-stream",
+    srt_dl: str = "",
+    lrc_dl: str = "",
+    sub_dl: str = "",
+    cov_dl: str = "",
+) -> dict:
+    """Builds clean Telegram inline_keyboard rows for the HF release card."""
+    rows = []
+    primary = []
+    if aud_dl:
+        size_label = f" ({aud_size} MB)" if aud_size else ""
+        primary.append({"text": f"🎧 Download Audio{size_label}", "url": aud_dl})
+    if portal_url:
+        primary.append({"text": "🌐 Web Player", "url": portal_url})
+    if primary:
+        rows.append(primary)
+
+    companions = []
+    if srt_dl:
+        companions.append({"text": "📝 SRT", "url": srt_dl})
+    if lrc_dl:
+        companions.append({"text": "🎤 LRC", "url": lrc_dl})
+    if sub_dl:
+        companions.append({"text": "📄 JSON", "url": sub_dl})
+    if cov_dl:
+        companions.append({"text": "🎨 Cover", "url": cov_dl})
+    if companions:
+        rows.append(companions)
+    return {"inline_keyboard": rows} if rows else {}
+
+
 def dispatch_upload(
     audio_path: str,
     title: str,
@@ -158,6 +217,7 @@ def dispatch_upload(
     package_zip: bool = False,
     runner_id: int = 1,
     batch_label: str = "",
+    author: str = "",
 ) -> bool:
     """Dispatches generated audio bundle to Hugging Face, Telegram, or local ./output/."""
     upload_target = (upload_target or "hf").lower().strip()
@@ -171,20 +231,30 @@ def dispatch_upload(
         timeline_path=timeline_path,
     )
 
+    ts_lines = [ln.strip() for ln in (timestamps_block or "").splitlines() if ln.strip()]
     tg_ts_block = ""
-    if timestamps_block:
-        ts_lines = [l.strip() for l in timestamps_block.splitlines() if l.strip()]
-        if len(ts_lines) <= 25:
+    if len(ts_lines) > 1:
+        if len(ts_lines) <= 15:
             tg_ts_block = "\n".join(ts_lines)
         else:
-            tg_ts_block = "\n".join(ts_lines[:20]) + f"\n... and {len(ts_lines) - 20} more chapters"
+            tg_ts_block = "\n".join(ts_lines[:12]) + f"\n... and {len(ts_lines) - 12} more chapters"
+
+    track_title = _extract_clean_track_title(title, series_title, chapter_range)
+    resolved_author = author or _resolve_novel_author(series_title)
+    track_performer = (
+        f"{series_title} · {resolved_author}"
+        if (series_title and resolved_author)
+        else (series_title or "Audiobook")
+    )
+    clean_batch = str(batch_label or "").strip()
+    batch_suffix = f" ({html.escape(clean_batch)})" if (clean_batch and clean_batch.lower() != "manual") else ""
+    safe_series = html.escape(str(series_title or "Audiobook"))
+    safe_track = html.escape(track_title)
+    safe_ch = html.escape(str(chapter_range or ""))
 
     if upload_target in ("hf", "huggingface"):
         print(f"\n[i] Dispatching audio bundle upload to Hugging Face...", flush=True)
         from hf_uploader import upload_bundle_to_hf
-
-        if cover_path and os.path.exists(cover_path):
-            send_telegram_photo(cover_path, caption=f"🎨 <b>Cover Art:</b>\n📖 {title}")
 
         hf_token = os.getenv("HF_TOKEN")
         if hf_token:
@@ -213,54 +283,38 @@ def dispatch_upload(
                 aud_dl = main_rec.get("download_url", "")
                 aud_hf = main_rec.get("direct_url", "")
                 aud_size = main_rec.get("size_mb", 0)
-                aud_name = main_rec.get("original_name", os.path.basename(audio_path))
                 cov_dl = cov_rec.get("download_url", "")
                 cov_size = cov_rec.get("size_mb", 0)
                 srt_dl = srt_rec.get("download_url", "")
                 lrc_dl = lrc_rec.get("download_url", "")
                 sub_dl = sub_rec.get("download_url", "")
                 sub_size = sub_rec.get("size_mb", 0)
+                portal_url = "https://huggingface.co/spaces/ausable14/novels-stream"
 
                 aud_fmt = os.path.splitext(audio_path)[1].lstrip(".").upper() or "AUDIO"
-                runner_tag = f" 🏃 <b>[Runner #{runner_id}]</b>" if runner_id else ""
-                batch_tag = f" <code>({batch_label})</code>" if batch_label else ""
-
-                msg = (
-                    f"🎧 <b>Audiobook Ready on Hugging Face!</b>{runner_tag}\n\n"
-                    f"📖 <b>Series:</b> {series_title}{batch_tag}\n"
-                    f"🎯 <b>Chapters:</b> {chapter_range}\n"
-                )
+                meta_parts = [f"🎯 <b>Ch:</b> {safe_ch}"]
                 if duration_str:
-                    msg += f"⏱️ <b>Duration:</b> {duration_str} | 📦 <b>Size:</b> {aud_size} MB\n\n"
-                else:
-                    msg += f"📦 <b>Size:</b> {aud_size} MB\n\n"
+                    meta_parts.append(f"⏱️ {html.escape(duration_str)}")
+                meta_parts.append(f"📦 {aud_size} MB ({aud_fmt})")
 
-                if aud_dl:
-                    msg += (
-                        f"🎵 <b>Audio ({aud_fmt} - {aud_size} MB):</b>\n"
-                        f"<a href=\"{aud_dl}\">👉 Click to Download {aud_fmt} Audio</a>\n\n"
-                    )
-                if srt_dl:
-                    msg += f"📝 <b>Subtitles (.SRT):</b> <a href=\"{srt_dl}\">Download SRT</a>\n"
-                if lrc_dl:
-                    msg += f"🎤 <b>Synced Lyrics (.LRC):</b> <a href=\"{lrc_dl}\">Download LRC</a>\n"
-                if sub_dl:
-                    msg += f"📄 <b>Subtitles JSON:</b> <a href=\"{sub_dl}\">Download JSON ({sub_size} MB)</a>\n"
-                if cov_dl:
-                    msg += f"🎨 <b>Cover Art (.JPG):</b> <a href=\"{cov_dl}\">Download Cover ({cov_size} MB)</a>\n"
-                if tg_ts_block:
-                    msg += f"\n⏱️ <b>Chapter Timestamps:</b>\n<pre>{tg_ts_block}</pre>\n"
-
-                if aud_dl:
-                    msg += (
-                        f"\n⚡ <b>Fast Multi-Thread Download (aria2c):</b>\n"
-                        f"<code>aria2c -s 16 -x 16 -o \"{aud_name}\" \"{aud_dl}\"</code>\n"
-                    )
-                msg += (
-                    f"\n🌐 <b>Web Player &amp; Streaming Portal:</b>\n"
-                    f"https://huggingface.co/spaces/ausable14/novels-stream"
+                card_caption = (
+                    f"🎧 <b>{safe_track}</b>\n"
+                    f"📖 <i>{safe_series}</i>{batch_suffix}\n"
+                    + ("  ·  ".join(meta_parts))
                 )
-                send_telegram_message(msg)
+                if tg_ts_block and len(card_caption) + len(tg_ts_block) + 48 <= 1000:
+                    card_caption += f"\n\n<pre>{html.escape(tg_ts_block)}</pre>"
+
+                markup = _build_hf_release_markup(
+                    aud_dl=aud_dl,
+                    aud_size=aud_size,
+                    portal_url=portal_url,
+                    srt_dl=srt_dl,
+                    lrc_dl=lrc_dl,
+                    sub_dl=sub_dl,
+                    cov_dl=cov_dl,
+                )
+
                 notify_hf_complete(
                     series_title=series_title,
                     chapter_range=chapter_range,
@@ -277,12 +331,19 @@ def dispatch_upload(
                     sub_size=sub_size,
                 )
 
-                # Also deliver audio directly to Telegram chat if <= 50MB (or Pyrogram configured)
+                if cover_path and os.path.exists(cover_path):
+                    send_telegram_photo(cover_path, caption=card_caption, reply_markup=markup or None)
+                else:
+                    send_telegram_message(card_caption, reply_markup=markup or None, disable_web_page_preview=True)
+
                 if audio_path and os.path.exists(audio_path):
+                    track_cap = f"⏱️ {html.escape(duration_str)}  ·  📦 {aud_size} MB" if duration_str else f"📦 {aud_size} MB"
                     send_telegram_file(
                         audio_path,
-                        caption=f"🎧 <b>{title}</b> ({duration_str})",
+                        caption=track_cap,
                         thumb_path=cover_path,
+                        title=track_title,
+                        performer=track_performer,
                     )
                 return True
             except Exception as e:
@@ -296,19 +357,27 @@ def dispatch_upload(
             srt_path=srt_path,
             lrc_path=lrc_path,
             timeline_path=timeline_path,
-            caption=f"📖 <b>{title}</b>\n🎯 <b>Chapters:</b> {chapter_range}",
-            title=title,
+            title=track_title,
             series_title=series_title,
             chapter_range=chapter_range,
             try_hf_fallback=False,
+            author=resolved_author,
+            duration_str=duration_str,
         )
+        if delivered:
+            notify_telegram_complete(
+                series_title=series_title,
+                chapter_range=chapter_range,
+                details="Delivered to Telegram (HF Fallback)",
+            )
         return delivered
 
     if upload_target in ("telegram", "tg"):
         print(f"\n[i] Dispatching audio bundle to Telegram...", flush=True)
-        caption = f"📖 <b>{title}</b>\n\n🎯 <b>Chapters:</b> {chapter_range}\n🏷️ <b>Series:</b> {series_title}"
-        if tg_ts_block:
-            caption += f"\n\n⏱️ <b>Chapter Timestamps:</b>\n<pre>{tg_ts_block}</pre>"
+        aud_mb = round(os.path.getsize(audio_path) / (1024 * 1024), 2) if os.path.exists(audio_path) else 0
+        tg_cap = f"⏱️ {html.escape(duration_str)}  ·  📦 {aud_mb} MB" if duration_str else f"📦 {aud_mb} MB"
+        if tg_ts_block and len(tg_cap) + len(tg_ts_block) + 20 <= 1000:
+            tg_cap += f"\n\n<pre>{html.escape(tg_ts_block)}</pre>"
         delivered = send_audio_bundle(
             audio_path=audio_path,
             cover_path=cover_path,
@@ -316,11 +385,13 @@ def dispatch_upload(
             srt_path=srt_path,
             lrc_path=lrc_path,
             timeline_path=timeline_path,
-            caption=caption,
-            title=title,
+            caption=tg_cap,
+            title=track_title,
             series_title=series_title,
             chapter_range=chapter_range,
             try_hf_fallback=True,
+            author=resolved_author,
+            duration_str=duration_str,
         )
         if delivered:
             notify_telegram_complete(series_title=series_title, chapter_range=chapter_range)
@@ -435,6 +506,7 @@ def process_single_chapter(
             print(f"[✗] Audiobook synthesis failed for {input_file}", flush=True)
             return False
 
+    resolved_author = _resolve_novel_author(series_title, default="Author")
     base = os.path.splitext(audio_path)[0]
     cover_path = f"{base}_cover.jpg" if os.path.exists(f"{base}_cover.jpg") else None
     if not cover_path:
@@ -443,7 +515,7 @@ def process_single_chapter(
             series_title=series_title,
             chapter_title=ch_title,
             chapter_number=str(ch_num or 1),
-            author="Author",
+            author=resolved_author,
             output_jpg_path=cover_path,
             cache_dir=".",
             input_dir="novel",
@@ -473,7 +545,7 @@ def process_single_chapter(
         chapter_range=str(ch_num),
     )
 
-    notify_progress(3, f"Uploading to {upload_target.upper()}", 85, f"Dispatching {os.path.basename(audio_path)}", force=True)
+    notify_progress(3, f"Uploading to {upload_target.upper()}", 85, f"Chapter {ch_num} -> {upload_target.upper()}", force=True)
     ok = dispatch_upload(
         audio_path=os.path.abspath(audio_path),
         title=f"{series_title} - {ch_title} | Audiobook",
@@ -490,6 +562,7 @@ def process_single_chapter(
         package_zip=package_zip,
         runner_id=runner_id,
         batch_label=batch_label,
+        author="" if resolved_author == "Author" else resolved_author,
     )
 
     if ok and os.path.dirname(os.path.abspath(input_file)).endswith("chapters"):
@@ -677,11 +750,12 @@ def process_multi_chapter_compilation(
             with open(merged_subtitles_path, "w", encoding="utf-8") as msf:
                 json.dump(merged_subs, msf, indent=2, ensure_ascii=False)
 
+        resolved_author = _resolve_novel_author(series_title, default="Author")
         generate_cover_image(
             series_title=series_title,
             chapter_title=f"Chapters {range_display}",
             chapter_number=range_display,
-            author="Author",
+            author=resolved_author,
             output_jpg_path=merged_cover_path,
             cache_dir=".",
             input_dir="novel",
@@ -700,7 +774,7 @@ def process_multi_chapter_compilation(
         )
 
         release_title = f"{series_title} - Chapters {range_str}{part_tag_title} | Audiobook"
-        notify_progress(3, f"Uploading to {upload_target.upper()}", 85, f"Transferring {os.path.basename(merged_audio_path)}...", force=True)
+        notify_progress(3, f"Uploading to {upload_target.upper()}", 85, f"Chapters {range_str} -> {upload_target.upper()}", force=True)
 
         dispatch_upload(
             audio_path=merged_audio_path,
@@ -718,6 +792,7 @@ def process_multi_chapter_compilation(
             package_zip=package_zip,
             runner_id=eff_runner_id,
             batch_label=eff_batch_label,
+            author="" if resolved_author == "Author" else resolved_author,
         )
 
     _move_to_completed(chapter_files)

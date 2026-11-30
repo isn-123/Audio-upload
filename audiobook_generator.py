@@ -410,6 +410,65 @@ def download_novel_poster(series_title, cache_dir):
     return None
 
 
+def sanitize_filename_component(text: str) -> str:
+    """Sanitizes a metadata field for use in a clean filename without underscores for colons."""
+    if not text:
+        return ""
+    cleaned = re.sub(r"\s*:\s*", " - ", str(text))
+    cleaned = re.sub(r'[\/\\\*\?"<>\|]', "_", cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip(" .")
+    return cleaned
+
+
+def extract_episode_subtitle(chapter_title: str) -> str:
+    """Extracts the descriptive subtitle from a chapter heading (e.g. 'Chapter 1: Foo' -> 'Foo')."""
+    if not chapter_title:
+        return ""
+    stripped = re.sub(
+        r"^(?:Vol(?:ume)?\.?\s*\d+\s*[-_:|–—]*\s*)?(?:Chapter|Ch\.?|Episode|Ep\.?|Part|Pt\.?)\s*\d+(?:\s*[-–]\s*\d+)?(?:\.\d+)?(?:\s*[-_:|–—]+\s*)?",
+        "",
+        str(chapter_title).strip(),
+        flags=re.IGNORECASE,
+    ).strip()
+    if not stripped or stripped.lower() in {"audiobook", "unknown title"}:
+        return ""
+    return stripped
+
+
+def wrap_text_lines(text: str, measure_width_fn, max_width: int, max_lines: int = 3) -> tuple:
+    """
+    Word-wraps text to fit within `max_width` pixels using `measure_width_fn(line) -> float`.
+    Returns `(lines, fits_all)` where `fits_all` is True iff all words fit within `max_lines`.
+    """
+    words = str(text or "").split()
+    if not words:
+        return ([""], True)
+
+    lines = []
+    current = ""
+    for word in words:
+        candidate = f"{current} {word}".strip() if current else word
+        if measure_width_fn(candidate) <= max_width or not current:
+            current = candidate
+        else:
+            lines.append(current)
+            current = word
+    if current:
+        lines.append(current)
+
+    fits_all = len(lines) <= max_lines and all(measure_width_fn(ln) <= max_width for ln in lines)
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+        last = lines[-1]
+        while last and measure_width_fn(f"{last}...") > max_width:
+            if " " in last:
+                last = last.rsplit(" ", 1)[0]
+            else:
+                last = last[:-1]
+        lines[-1] = f"{last}..." if last else "..."
+    return (lines, fits_all)
+
+
 def generate_cover_image(
     series_title,
     chapter_title,
@@ -583,162 +642,290 @@ def generate_cover_image(
             ]
             font_skynight_path = next((p for p in skynight_candidates if os.path.exists(p)), "./Skynight.otf")
 
+            def pick_font_path(candidates):
+                script_dir = os.path.dirname(os.path.abspath(__file__))
+                for name in candidates:
+                    for p in [
+                        os.path.join(script_dir, "fonts", name),
+                        os.path.join(".", "fonts", name),
+                        os.path.join(script_dir, name),
+                        os.path.join(".", name),
+                        f"/usr/share/fonts/truetype/dejavu/{name}",
+                    ]:
+                        if os.path.exists(p):
+                            return p
+                return None
+
+            font_display_path = pick_font_path([
+                "CinzelDecorative-Bold.ttf", "Cinzel.ttf", "DejaVuSerif-Bold.ttf", "DejaVuSans-Bold.ttf",
+            ])
+            font_serif_path = pick_font_path([
+                "Cinzel.ttf", "Marcellus-Regular.ttf", "DejaVuSerif-Bold.ttf", "DejaVuSans-Bold.ttf",
+            ])
+            font_sub_path = pick_font_path([
+                "Marcellus-Regular.ttf", "Cinzel.ttf", "DejaVuSans-Bold.ttf", "DejaVuSans.ttf",
+            ])
+            font_fallback_path = pick_font_path([
+                "DejaVuSans-Bold.ttf", "DejaVuSans.ttf",
+            ])
+
+            def load_ttf(path, size):
+                if path:
+                    try:
+                        return ImageFont.truetype(path, size)
+                    except Exception:
+                        pass
+                return ImageFont.load_default()
+
             if thumb_bg_path:
                 custom_bg = Image.open(thumb_bg_path).convert("RGB")
                 bg = custom_bg.resize((canvas_w, canvas_h), Image.Resampling.LANCZOS)
                 overlay = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
                 o_draw = ImageDraw.Draw(overlay)
-                for x in range(520, canvas_w):
-                    factor = (x - 520) / (canvas_w - 520)
-                    alpha = int(180 * (factor ** 1.2))
-                    o_draw.line([(x, 0), (x, canvas_h)], fill=(8, 10, 15, alpha))
+                # Keep left hero artwork & embedded series logo (x < 680) untouched;
+                # build a clean dark frosted panel gradient strictly on the right side.
+                for x in range(590, canvas_w):
+                    factor = min(1.0, (x - 590) / 185.0)
+                    alpha = int(218 * (factor ** 1.35))
+                    o_draw.line([(x, 0), (x, canvas_h)], fill=(7, 9, 15, alpha))
                 badge_mask = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
                 bm_draw = ImageDraw.Draw(badge_mask)
-                bm_draw.ellipse([(680, 70), (1210, 570)], fill=(5, 7, 12, 140))
-                badge_mask = badge_mask.filter(ImageFilter.GaussianBlur(50))
+                bm_draw.ellipse([(720, 60), (1250, 660)], fill=(5, 7, 13, 145))
+                badge_mask = badge_mask.filter(ImageFilter.GaussianBlur(45))
                 overlay = Image.alpha_composite(overlay, badge_mask)
                 img = Image.alpha_composite(bg.convert("RGBA"), overlay).convert("RGB")
                 draw = ImageDraw.Draw(img)
-                badge_start_x = 600
-                badge_center_x = 945
+                badge_start_x = 740
+                badge_end_x = canvas_w - 45
+                badge_center_x = (badge_start_x + badge_end_x) // 2
             else:
                 bg = poster.resize((canvas_w, canvas_h), Image.Resampling.LANCZOS)
                 bg = bg.filter(ImageFilter.GaussianBlur(radius=25))
-                dark_overlay = Image.new("RGBA", (canvas_w, canvas_h), (15, 15, 20, 180))
+                dark_overlay = Image.new("RGBA", (canvas_w, canvas_h), (12, 13, 19, 195))
                 bg.paste(dark_overlay, (0, 0), dark_overlay)
                 img = bg
                 draw = ImageDraw.Draw(img)
 
-                new_h = 660
+                new_h = 656
                 new_w = int(pw * (new_h / ph))
                 fg_poster = poster.resize((new_w, new_h), Image.Resampling.LANCZOS)
-                fg_x, fg_y = 40, 30
-                shadow = Image.new("RGBA", (new_w + 30, new_h + 30), (0, 0, 0, 180)).filter(ImageFilter.GaussianBlur(10))
-                img.paste(shadow, (fg_x - 10, fg_y - 5), shadow)
+                fg_x, fg_y = 42, 32
+                shadow = Image.new("RGBA", (new_w + 28, new_h + 28), (0, 0, 0, 190)).filter(ImageFilter.GaussianBlur(12))
+                img.paste(shadow, (fg_x - 10, fg_y - 4), shadow)
                 img.paste(fg_poster, (fg_x, fg_y))
                 draw.rectangle([(fg_x, fg_y), (fg_x + new_w, fg_y + new_h)], outline=(212, 175, 55), width=3)
-                badge_start_x = fg_x + new_w + 40
-                badge_w = canvas_w - badge_start_x - 40
-                badge_center_x = badge_start_x + (badge_w // 2)
+                badge_start_x = fg_x + new_w + 48
+                badge_end_x = canvas_w - 45
+                badge_center_x = (badge_start_x + badge_end_x) // 2
 
-            font_header = ImageFont.truetype(font_skynight_path, 80)
+            panel_w = badge_end_x - badge_start_x
+            gold_main = (222, 186, 88)
+            gold_dim = (176, 144, 66)
+
             if is_tensura and vol_num:
                 badge_header = "VOLUME"
                 badge_main_number = str(vol_num)
-                badge_subtitle = (
-                    f"PART {part_num} OF {total_parts} • FULL AUDIOBOOK"
-                    if (part_num and total_parts)
-                    else (f"PART {part_num} • FULL AUDIOBOOK" if part_num else "FULL AUDIOBOOK")
-                )
-                badge_tag = "THAT TIME I GOT REINCARNATED AS A SLIME"
+                title_block_text = "THAT TIME I GOT REINCARNATED AS A SLIME"
+                if part_num and total_parts:
+                    badge_tag = f"PART {part_num} OF {total_parts}  •  AUDIOBOOK"
+                elif part_num:
+                    badge_tag = f"PART {part_num}  •  AUDIOBOOK"
+                else:
+                    badge_tag = "UNABRIDGED AUDIOBOOK"
             else:
                 badge_header = "CHAPTER"
                 badge_main_number = str(chapter_number)
+                title_block_text = (series_title or "Audiobook").strip().upper()
+                ep_sub = extract_episode_subtitle(chapter_title)
                 if part_num and total_parts:
-                    badge_subtitle = f"PART {part_num} OF {total_parts} • {series_title.upper()}"
+                    badge_tag = f"PART {part_num} OF {total_parts}  •  AUDIOBOOK"
                 elif part_num:
-                    badge_subtitle = f"PART {part_num} • {series_title.upper()}"
+                    badge_tag = f"PART {part_num}  •  AUDIOBOOK"
+                elif ep_sub:
+                    badge_tag = ep_sub.upper()
                 else:
-                    clean_st = series_title.upper().strip()
-                    badge_subtitle = (
-                        f"FULL AUDIOBOOK • {clean_st}"
-                        if len(clean_st) <= 24
-                        else ((clean_st[:28] + "...") if len(clean_st) > 30 else clean_st)
-                    )
-                badge_tag = None
+                    badge_tag = "UNABRIDGED AUDIOBOOK"
 
-            ch_bbox = draw.textbbox((0, 0), badge_header, font=font_header)
-            ch_w = ch_bbox[2] - ch_bbox[0]
-            draw.text((badge_center_x - (ch_w // 2) + 3, 118), badge_header, font=font_header, fill=(0, 0, 0))
-            draw.text((badge_center_x - (ch_w // 2), 115), badge_header, font=font_header, fill=(212, 175, 55))
+            def _measure_w(txt, fnt):
+                if not txt:
+                    return 0
+                bb = draw.textbbox((0, 0), txt, font=fnt)
+                return max(0, bb[2] - bb[0])
 
-            num_str = str(badge_main_number)
-            max_num_w = 640
-            num_font_size = 230 if len(num_str) <= 4 else (185 if len(num_str) <= 7 else 155)
-            font_num = ImageFont.truetype(font_skynight_path, num_font_size)
-            num_bbox = draw.textbbox((0, 0), num_str, font=font_num)
-            num_w = num_bbox[2] - num_bbox[0]
-            while num_w > max_num_w and num_font_size > 50:
-                num_font_size -= 2
-                font_num = ImageFont.truetype(font_skynight_path, num_font_size)
-                num_bbox = draw.textbbox((0, 0), num_str, font=font_num)
-                num_w = num_bbox[2] - num_bbox[0]
-
-            num_h = num_bbox[3] - num_bbox[1]
-            num_x = badge_center_x - (num_w // 2)
-            num_y = 310 - (num_h // 2) - 10
-            draw.text((num_x + 5, num_y + 5), num_str, font=font_num, fill=(0, 0, 0))
-            draw.text((num_x, num_y), num_str, font=font_num, fill=(255, 255, 255))
-
-            div_w = max(200, min(num_w // 2 + 35, 320))
-            draw.line([(badge_center_x - div_w, 435), (badge_center_x + div_w, 435)], fill=(212, 175, 55), width=4)
-
-            max_sub_w = canvas_w - badge_start_x - 50
-            sub_font_size = 40 if (is_tensura and vol_num) else 44
-            sub_font = ImageFont.truetype(font_skynight_path, sub_font_size)
-            series_bbox = draw.textbbox((0, 0), badge_subtitle, font=sub_font)
-            series_w = series_bbox[2] - series_bbox[0]
-            while series_w > max_sub_w and sub_font_size > 22:
-                sub_font_size -= 2
-                sub_font = ImageFont.truetype(font_skynight_path, sub_font_size)
-                series_bbox = draw.textbbox((0, 0), badge_subtitle, font=sub_font)
-                series_w = series_bbox[2] - series_bbox[0]
-
-            fallback_sub_font = None
-            for p in ["./fonts/DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"]:
-                if os.path.exists(p):
-                    try:
-                        fallback_sub_font = ImageFont.truetype(p, sub_font_size)
-                        break
-                    except Exception:
-                        pass
-
-            def _draw_cover_sub(draw_ctx, xy, txt, fnt, fill):
-                cx, cy = xy
+            def _draw_centered_glyphs(cy, txt, fnt, fallback_fnt, fill, shadow_offset=0):
+                # Compute exact total width across glyph fallbacks so centering is pixel-accurate
+                glyphs = []
+                total_w = 0
                 for ch in str(txt):
                     used = fnt
-                    if not ch.isspace() and fallback_sub_font:
-                        if fnt.getmask(ch).size[1] == 0 and fallback_sub_font.getmask(ch).size[1] > 0:
-                            used = fallback_sub_font
-                    draw_ctx.text((cx, cy), ch, font=used, fill=fill)
-                    cb = draw_ctx.textbbox((cx, cy), ch, font=used)
-                    cx += max(cb[2] - cx, 0)
+                    if not ch.isspace() and fallback_fnt:
+                        try:
+                            if fnt.getmask(ch).size[1] == 0 and fallback_fnt.getmask(ch).size[1] > 0:
+                                used = fallback_fnt
+                        except Exception:
+                            pass
+                    bb = draw.textbbox((0, 0), ch, font=used)
+                    cw = max(0, bb[2] - bb[0])
+                    if cw == 0 and ch.isspace():
+                        cw = max(8, getattr(used, "size", 24) // 3)
+                    glyphs.append((ch, used, cw))
+                    total_w += cw
 
-            series_x = max(badge_start_x, badge_center_x - (series_w // 2))
-            _draw_cover_sub(draw, (series_x + 2, 462), badge_subtitle, sub_font, (0, 0, 0))
-            _draw_cover_sub(draw, (series_x, 460), badge_subtitle, sub_font, (230, 230, 235))
+                cx = badge_center_x - (total_w // 2)
+                if shadow_offset:
+                    sx = cx + shadow_offset
+                    for ch, used, cw in glyphs:
+                        draw.text((sx, cy + shadow_offset), ch, font=used, fill=(0, 0, 0))
+                        sx += cw
+                for ch, used, cw in glyphs:
+                    draw.text((cx, cy), ch, font=used, fill=fill)
+                    cx += cw
 
+            # 1. Eyebrow Header with subtle editorial flanking hairlines
+            font_header = load_ttf(font_serif_path, 34)
+            hdr_w = _measure_w(badge_header, font_header)
+            hdr_h = draw.textbbox((0, 0), badge_header, font=font_header)[3]
+            hdr_y = 92
+            hdr_mid_y = hdr_y + (hdr_h // 2) + 4
+            wing = min(56, max(18, (panel_w - hdr_w - 36) // 2))
+            if wing >= 16:
+                hx1 = badge_center_x - (hdr_w // 2) - 16
+                hx2 = badge_center_x + (hdr_w // 2) + 16
+                draw.line([(hx1 - wing, hdr_mid_y), (hx1, hdr_mid_y)], fill=gold_dim, width=2)
+                draw.line([(hx2, hdr_mid_y), (hx2 + wing, hdr_mid_y)], fill=gold_dim, width=2)
+            _draw_centered_glyphs(hdr_y, badge_header, font_header, load_ttf(font_fallback_path, 34), gold_main, shadow_offset=2)
+
+            # 2. Hero Chapter / Volume Number
+            num_str = str(badge_main_number)
+            max_num_w = panel_w - 24
+            num_font_size = 188 if len(num_str) <= 3 else (152 if len(num_str) <= 6 else 116)
+            font_num = load_ttf(font_display_path, num_font_size)
+            while _measure_w(num_str, font_num) > max_num_w and num_font_size > 46:
+                num_font_size -= 4
+                font_num = load_ttf(font_display_path, num_font_size)
+            num_bb = draw.textbbox((0, 0), num_str, font=font_num)
+            num_w = num_bb[2] - num_bb[0]
+            num_h = num_bb[3] - num_bb[1]
+            num_y = max(148, 250 - (num_h // 2))
+            _draw_centered_glyphs(
+                num_y,
+                num_str,
+                font_num,
+                load_ttf(font_fallback_path, num_font_size),
+                (248, 249, 252),
+                shadow_offset=4,
+            )
+
+            # 3. Ornamental Gold Rule + Diamond Centerpiece
+            rule_y = max(368, num_y + num_h + 34)
+            rule_half = max(110, min(max(num_w // 2 + 48, 160), (panel_w // 2) - 24))
+            draw.line([(badge_center_x - rule_half, rule_y), (badge_center_x - 10, rule_y)], fill=gold_main, width=2)
+            draw.line([(badge_center_x + 10, rule_y), (badge_center_x + rule_half, rule_y)], fill=gold_main, width=2)
+            draw.polygon([
+                (badge_center_x, rule_y - 5),
+                (badge_center_x + 5, rule_y),
+                (badge_center_x, rule_y + 5),
+                (badge_center_x - 5, rule_y),
+            ], fill=gold_main)
+
+            # 4. Word-Wrapped Multi-Line Series Title (never cropped onto artwork logo)
+            title_lines = [title_block_text]
+            chosen_title_size = 34
+            title_font = load_ttf(font_serif_path, chosen_title_size)
+            max_title_w = panel_w - 16
+            for sz in [36, 32, 29, 26, 23, 20]:
+                candidate_font = load_ttf(font_serif_path, sz)
+                wrapped, fits = wrap_text_lines(
+                    title_block_text,
+                    lambda t, f=candidate_font: _measure_w(t, f),
+                    max_title_w,
+                    max_lines=3,
+                )
+                title_lines = wrapped
+                chosen_title_size = sz
+                title_font = candidate_font
+                if fits:
+                    break
+
+            title_fallback = load_ttf(font_fallback_path, chosen_title_size)
+            line_h = int(chosen_title_size * 1.32)
+            cur_y = rule_y + 28
+            for line in title_lines:
+                _draw_centered_glyphs(cur_y, line, title_font, title_fallback, (240, 243, 249), shadow_offset=2)
+                cur_y += line_h
+
+            # 5. Clean Bottom Subtitle / Part Kicker
             if badge_tag:
-                font_tag = ImageFont.truetype(font_skynight_path, 26)
-                tag_bbox = draw.textbbox((0, 0), badge_tag, font=font_tag)
-                tag_w = tag_bbox[2] - tag_bbox[0]
-                tag_x = max(badge_start_x, badge_center_x - (tag_w // 2))
-                draw.text((tag_x, 520), badge_tag, font=font_tag, fill=(160, 160, 170))
+                chosen_tag_size = 21
+                tag_lines = [badge_tag]
+                tag_font = load_ttf(font_sub_path, chosen_tag_size)
+                for sz in [21, 19, 17, 15]:
+                    tf = load_ttf(font_sub_path, sz)
+                    wrapped_t, fits_t = wrap_text_lines(
+                        badge_tag,
+                        lambda t, f=tf: _measure_w(t, f),
+                        max_title_w,
+                        max_lines=2,
+                    )
+                    tag_lines = wrapped_t
+                    chosen_tag_size = sz
+                    tag_font = tf
+                    if fits_t:
+                        break
+                tag_fallback = load_ttf(font_fallback_path, chosen_tag_size)
+                tag_y = min(canvas_h - 54 - (len(tag_lines) - 1) * int(chosen_tag_size * 1.28), cur_y + 16)
+                for tline in tag_lines:
+                    _draw_centered_glyphs(tag_y, tline, tag_font, tag_fallback, (176, 186, 204), shadow_offset=1)
+                    tag_y += int(chosen_tag_size * 1.28)
 
             img.save(output_jpg_path, "JPEG", quality=95)
             return True
 
         # Text-based fallback cover
         for y in range(canvas_h):
-            r = int(35 - (35 * y / canvas_h))
-            g = int(20 - (20 * y / canvas_h))
-            b = int(60 - (60 * y / canvas_h))
+            r = int(28 - (22 * y / canvas_h))
+            g = int(22 - (16 * y / canvas_h))
+            b = int(48 - (32 * y / canvas_h))
             draw.line([(0, y), (canvas_w, y)], fill=(r, g, b))
 
-        gold_color = (212, 175, 55)
-        draw.rectangle([(20, 20), (canvas_w - 20, canvas_h - 20)], outline=gold_color, width=4)
-        font_title = get_font("DejaVuSans-Bold", 45)
-        font_sub = get_font("DejaVuSans", 28)
+        gold_color = (222, 186, 88)
+        draw.rectangle([(24, 24), (canvas_w - 24, canvas_h - 24)], outline=gold_color, width=3)
+        draw.rectangle([(34, 34), (canvas_w - 34, canvas_h - 34)], outline=(120, 100, 52), width=1)
+        script_dir = os.path.dirname(os.path.abspath(__file__))
+        serif_fb = next(
+            (p for p in [os.path.join(script_dir, "fonts", "Cinzel.ttf"), "./fonts/Cinzel.ttf"] if os.path.exists(p)),
+            None,
+        )
+        font_title = ImageFont.truetype(serif_fb, 42) if serif_fb else get_font("DejaVuSans-Bold", 42)
+        font_sub = get_font("DejaVuSans", 26)
 
         def _draw_center(text, y_pos, font, color):
             bbox = draw.textbbox((0, 0), text, font=font)
             x_pos = (canvas_w - (bbox[2] - bbox[0])) // 2
             draw.text((x_pos, y_pos), text, font=font, fill=color)
 
-        _draw_center(series_title.upper(), 180, font_title, (255, 255, 255))
+        fb_lines, _ = wrap_text_lines(
+            (series_title or "AUDIOBOOK").upper(),
+            lambda t: draw.textbbox((0, 0), t, font=font_title)[2],
+            canvas_w - 160,
+            max_lines=2,
+        )
+        cy_fb = 140
+        for ln in fb_lines:
+            _draw_center(ln, cy_fb, font_title, (245, 247, 252))
+            cy_fb += 54
         _draw_center(f"CHAPTER {chapter_number}", 320, font_number, gold_color)
-        _draw_center(chapter_title, 480, font_sub, (200, 200, 200))
-        _draw_center(f"Written by {author}", 600, get_font("DejaVuSans", 20), (150, 150, 150))
+        ep_lines, _ = wrap_text_lines(
+            chapter_title or "",
+            lambda t: draw.textbbox((0, 0), t, font=font_sub)[2],
+            canvas_w - 180,
+            max_lines=2,
+        )
+        cy_ep = 485
+        for ln in ep_lines:
+            _draw_center(ln, cy_ep, font_sub, (205, 210, 220))
+            cy_ep += 36
+        _draw_center(f"Written by {author}", 615, get_font("DejaVuSans", 20), (150, 158, 174))
 
         img.save(output_jpg_path, "JPEG", quality=95)
         return True
@@ -1317,6 +1504,15 @@ def main():
     meta_writer = xml_metadata.get("writer") or "Unknown Writer"
     meta_number = xml_metadata.get("number") or "1"
 
+    if meta_writer == "Unknown Writer" and meta_series and meta_series != "Audiobook":
+        try:
+            from novel_info_manager import get_novel_info
+            resolved_info = get_novel_info(meta_series)
+            if resolved_info and resolved_info.get("author"):
+                meta_writer = resolved_info["author"]
+        except Exception:
+            pass
+
     # Prepend clean chapter title to TXT files if missing from paragraph 0
     if paragraphs and not re.match(r"^(?:Volume\s*\d+\s*[-_ :]+)?(?:Chapter|Episode|Prologue|Epilogue)\b", paragraphs[0], re.I):
         if meta_title and meta_title != "Unknown Title":
@@ -1324,8 +1520,8 @@ def main():
             paragraphs_display.insert(0, meta_title)
 
     if not args.output:
-        clean_series = re.sub(r'[\/\\:\*\?"<>\|]', "_", meta_series).strip()
-        clean_title = re.sub(r'[\/\\:\*\?"<>\|]', "_", meta_title).strip()
+        clean_series = sanitize_filename_component(meta_series)
+        clean_title = sanitize_filename_component(meta_title)
         args.output = f"{clean_series} - {clean_title}.{args.format}" if (clean_series and clean_series != "Audiobook") else f"{clean_title}.{args.format}"
 
     output_path = os.path.abspath(args.output)

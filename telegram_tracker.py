@@ -5,10 +5,14 @@ Uses Telegram Bot API editMessageText to provide live progress updates and
 [🛑 Cancel Runner] button polling.
 """
 
+import html
 import json
 import os
 import time
 import urllib.request
+
+
+DIVIDER = "━━━━━━━━━━━━━━"
 
 
 def render_bar(percent: float, length: int = 12) -> str:
@@ -155,6 +159,12 @@ class TelegramTracker:
             pass
         return False
 
+    def _format_batch_tag(self) -> str:
+        label = str(self._batch_label or "").strip()
+        if not label or label.lower() == "manual":
+            return ""
+        return f" ({html.escape(label)})"
+
     def start_job(self, novel_title, chapter_info, total_steps="3", runner_id=None, batch_label=None):
         self._novel_title = novel_title
         self._chapter_info = chapter_info
@@ -167,25 +177,24 @@ class TelegramTracker:
         self._last_edit_time = time.time()
 
         bar = render_bar(0)
-        runner_tag = f" 🏃 *[Runner #{self._runner_id}]*"
-        batch_tag = f" `({self._batch_label})`" if self._batch_label else ""
+        batch_tag = self._format_batch_tag()
+        safe_novel = html.escape(str(novel_title or "Active Novel"))
+        safe_ch = html.escape(str(chapter_info or ""))
         text = (
-            f"🎧 *Audio-Only Audiobook Pipeline*{runner_tag}\n"
-            f"━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"📖 *Novel:* `{novel_title}`{batch_tag}\n"
-            f"🎯 *Chapters:* `{chapter_info}`\n\n"
-            f"`{bar}`\n\n"
-            f"📍 *Stage:* `[1/{total_steps}] 🎙️ TTS Synthesis & Mastering Starting...`\n"
-            f"⏱️ *Elapsed:* `0s`\n"
-            f"⏳ *ETA:* `Estimating...`\n"
-            f"━━━━━━━━━━━━━━━━━━━━━━"
+            f"🎧 <b>Audio Pipeline</b> · <i>Runner #{self._runner_id}</i>\n"
+            f"{DIVIDER}\n"
+            f"📖 <b>Novel:</b> {safe_novel}{batch_tag}\n"
+            f"🎯 <b>Chapters:</b> {safe_ch}\n\n"
+            f"<code>{bar}</code>\n\n"
+            f"📍 <b>Stage:</b> [1/{total_steps}] TTS Synthesis & Mastering Starting...\n"
+            f"⏱️ <b>Elapsed:</b> 0s  ·  <b>ETA:</b> Estimating..."
         )
         res = self._api_call(
             "sendMessage",
             {
                 "chat_id": self.chat_id,
                 "text": text,
-                "parse_mode": "Markdown",
+                "parse_mode": "HTML",
                 "reply_markup": self._get_cancel_markup(),
             },
         )
@@ -215,46 +224,46 @@ class TelegramTracker:
         elapsed_str = format_time_duration(elapsed_sec)
 
         eta_str = "Calculating..."
-        clock_str = ""
         if percent > 1 and elapsed_sec > 6:
             total_est = elapsed_sec / (percent / 100.0)
             rem = max(0, int(total_est - elapsed_sec))
             if percent >= 99:
-                eta_str = "< 1m (Finalizing)"
+                eta_str = "Finalizing..."
             else:
-                eta_str = format_time_duration(rem)
                 finish_utc = time.strftime("%H:%M UTC", time.gmtime(now + rem))
-                clock_str = f" _(~{finish_utc})_"
+                eta_str = f"{format_time_duration(rem)} (~{finish_utc})"
         elif percent >= 100:
             eta_str = "Completed"
 
-        detail_line = f"\n📊 *Details:* `{detail}`" if detail else ""
-        runner_tag = f" 🏃 *[Runner #{self._runner_id}]*"
-        batch_tag = f" `({self._batch_label})`" if self._batch_label else ""
+        safe_novel = html.escape(str(self._novel_title or "Active Novel"))
+        safe_ch = html.escape(str(self._chapter_info or "In Progress"))
+        batch_tag = self._format_batch_tag()
 
         stage_icons = {
-            1: "🎙️ TTS & Audio Mastering",
-            2: "🏷️ Chapters, Subtitles & Cover",
-            3: "🚀 Upload & Complete",
+            1: "TTS Synthesis & Mastering",
+            2: "Chapters, Subtitles & Cover",
+            3: "Upload & Finalization",
         }
-        stage_display = stage_name or stage_icons.get(stage_num, f"Stage {stage_num}")
+        stage_display = html.escape(str(stage_name or stage_icons.get(stage_num, f"Stage {stage_num}")))
+        clean_detail = str(detail or "").strip()
+        if len(clean_detail) > 64:
+            clean_detail = clean_detail[:61].rstrip() + "..."
+        detail_line = f"\n📊 <b>Status:</b> {html.escape(clean_detail)}" if clean_detail else ""
 
         text = (
-            f"🎧 *Audio-Only Audiobook Pipeline*{runner_tag}\n"
-            f"━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"📖 *Novel:* `{self._novel_title or 'Active Novel'}`{batch_tag}\n"
-            f"🎯 *Chapters:* `{self._chapter_info or 'In Progress'}`\n\n"
-            f"`{bar}`\n\n"
-            f"📍 *Stage:* `[{stage_num}/3] {stage_display}`"
+            f"🎧 <b>Audio Pipeline</b> · <i>Runner #{self._runner_id}</i>\n"
+            f"{DIVIDER}\n"
+            f"📖 <b>Novel:</b> {safe_novel}{batch_tag}\n"
+            f"🎯 <b>Chapters:</b> {safe_ch}\n\n"
+            f"<code>{bar}</code>\n\n"
+            f"📍 <b>Stage:</b> [{stage_num}/3] {stage_display}"
             f"{detail_line}\n"
-            f"⏱️ *Elapsed:* `{elapsed_str}`\n"
-            f"⏳ *ETA:* `{eta_str}`{clock_str}\n"
-            f"━━━━━━━━━━━━━━━━━━━━━━"
+            f"⏱️ <b>Elapsed:</b> {elapsed_str}  ·  <b>ETA:</b> {eta_str}"
         )
         payload = {
             "chat_id": self.chat_id,
             "text": text,
-            "parse_mode": "Markdown",
+            "parse_mode": "HTML",
             "reply_markup": self._get_cancel_markup(),
         }
         if self._message_id:
@@ -266,21 +275,29 @@ class TelegramTracker:
                 self._message_id = res["result"]["message_id"]
 
     def abort_job(self, reason="Cancelled"):
-        runner_tag = f" [Runner #{self._runner_id}]"
+        safe_novel = html.escape(str(self._novel_title or "Active Novel"))
+        safe_ch = html.escape(str(self._chapter_info or ""))
+        safe_reason = html.escape(str(reason or "Cancelled"))
         text = (
-            f"🛑 *Audiobook Job Cancelled*{runner_tag}\n\n"
-            f"📖 *Novel:* `{self._novel_title}`\n"
-            f"🎯 *Chapters:* `{self._chapter_info}`\n\n"
-            f"⚠️ *Status:* `{reason}`\n"
-            f"⏱️ *Execution Stopped Gracefully.*"
+            f"🛑 <b>Pipeline Cancelled</b> · <i>Runner #{self._runner_id}</i>\n"
+            f"{DIVIDER}\n"
+            f"📖 <b>Novel:</b> {safe_novel}\n"
+            f"🎯 <b>Chapters:</b> {safe_ch}\n"
+            f"⚠️ <b>Status:</b> {safe_reason}"
         )
         if self._message_id:
             self._api_call(
                 "editMessageText",
-                {"chat_id": self.chat_id, "message_id": self._message_id, "text": text, "parse_mode": "Markdown"},
+                {
+                    "chat_id": self.chat_id,
+                    "message_id": self._message_id,
+                    "text": text,
+                    "parse_mode": "HTML",
+                    "reply_markup": {"inline_keyboard": []},
+                },
             )
         else:
-            self._api_call("sendMessage", {"chat_id": self.chat_id, "text": text, "parse_mode": "Markdown"})
+            self._api_call("sendMessage", {"chat_id": self.chat_id, "text": text, "parse_mode": "HTML"})
 
     def complete_hf_job(
         self,
@@ -301,44 +318,28 @@ class TelegramTracker:
         vid_size=0,
     ):
         bar = render_bar(100)
-        runner_tag = f" 🏃 *[Runner #{self._runner_id}]*"
         elapsed_sec = int(time.time() - self._start_time) if self._start_time else 0
         total_time_str = format_time_duration(elapsed_sec)
+        safe_series = html.escape(str(series_title or "Audiobook"))
+        safe_ch = html.escape(str(chapter_range or ""))
+        batch_tag = self._format_batch_tag()
 
-        links = []
-        if aud_dl:
-            links.append(f"🎵 [Download Audio ({aud_size} MB)]({aud_dl})")
-        if vid_dl and ".zip" in str(vid_dl).lower():
-            links.append(f"📦 [Download ZIP Archive ({vid_size} MB)]({vid_dl})")
-        if cov_dl:
-            links.append(f"🎨 [Download Cover Art ({cov_size} MB)]({cov_dl})")
-        if srt_dl:
-            links.append(f"📝 [Download SRT]({srt_dl})")
-        if lrc_dl:
-            links.append(f"🎤 [Download Synced LRC]({lrc_dl})")
-        if sub_dl:
-            links.append(f"📄 [Download Subtitles JSON ({sub_size} MB)]({sub_dl})")
-        if portal_url:
-            links.append(f"🌐 [Web Player & Portal]({portal_url})")
-        elif aud_hf or vid_hf:
-            links.append(f"🌐 [Hugging Face Archive]({aud_hf or vid_hf})")
-        links_str = "\n".join(links)
-
+        size_part = f"  ·  📦 {aud_size} MB" if aud_size else ""
         text = (
-            f"🎉 *Audiobook Uploaded to Hugging Face!*{runner_tag}\n"
-            f"━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"📖 *Series:* `{series_title}`\n"
-            f"🎯 *Chapters:* `{chapter_range}`\n"
-            f"⏱️ *Total Execution Time:* `{total_time_str}`\n\n"
-            f"`{bar}` ✅ *100% Completed*\n\n"
-            f"{links_str}\n"
-            f"━━━━━━━━━━━━━━━━━━━━━━"
+            f"✅ <b>Pipeline Complete</b> · <i>Runner #{self._runner_id}</i>\n"
+            f"{DIVIDER}\n"
+            f"📖 <b>Novel:</b> {safe_series}{batch_tag}\n"
+            f"🎯 <b>Chapters:</b> {safe_ch}\n"
+            f"☁️ <b>Destination:</b> Hugging Face Hub{size_part}\n\n"
+            f"<code>{bar}</code>\n"
+            f"⏱️ <b>Elapsed:</b> {total_time_str}"
         )
         payload = {
             "chat_id": self.chat_id,
             "text": text,
-            "parse_mode": "Markdown",
-            "disable_web_page_preview": False,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+            "reply_markup": {"inline_keyboard": []},
         }
         if self._message_id:
             payload["message_id"] = self._message_id
@@ -348,26 +349,35 @@ class TelegramTracker:
 
     def complete_telegram_job(self, series_title, chapter_range, details="Delivered directly to Telegram"):
         bar = render_bar(100)
-        runner_tag = f" 🏃 *[Runner #{self._runner_id}]*"
         elapsed_sec = int(time.time() - self._start_time) if self._start_time else 0
         total_time_str = format_time_duration(elapsed_sec)
+        safe_series = html.escape(str(series_title or "Audiobook"))
+        safe_ch = html.escape(str(chapter_range or ""))
+        safe_details = html.escape(str(details or "Delivered to Telegram"))
+        batch_tag = self._format_batch_tag()
+
         text = (
-            f"🎉 *Audiobook Delivered to Telegram!*{runner_tag}\n"
-            f"━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"📖 *Series:* `{series_title}`\n"
-            f"🎯 *Chapters:* `{chapter_range}`\n"
-            f"⏱️ *Total Execution Time:* `{total_time_str}`\n\n"
-            f"`{bar}` ✅ *100% Completed*\n\n"
-            f"📦 *Status:* `{details}`\n"
-            f"━━━━━━━━━━━━━━━━━━━━━━"
+            f"✅ <b>Pipeline Complete</b> · <i>Runner #{self._runner_id}</i>\n"
+            f"{DIVIDER}\n"
+            f"📖 <b>Novel:</b> {safe_series}{batch_tag}\n"
+            f"🎯 <b>Chapters:</b> {safe_ch}\n"
+            f"📦 <b>Status:</b> {safe_details}\n\n"
+            f"<code>{bar}</code>\n"
+            f"⏱️ <b>Elapsed:</b> {total_time_str}"
         )
         if self._message_id:
             self._api_call(
                 "editMessageText",
-                {"chat_id": self.chat_id, "message_id": self._message_id, "text": text, "parse_mode": "Markdown"},
+                {
+                    "chat_id": self.chat_id,
+                    "message_id": self._message_id,
+                    "text": text,
+                    "parse_mode": "HTML",
+                    "reply_markup": {"inline_keyboard": []},
+                },
             )
         else:
-            self._api_call("sendMessage", {"chat_id": self.chat_id, "text": text, "parse_mode": "Markdown"})
+            self._api_call("sendMessage", {"chat_id": self.chat_id, "text": text, "parse_mode": "HTML"})
 
 
 def notify_job_start(novel, chapters, runner_id=None, batch_label=None):

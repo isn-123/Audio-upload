@@ -7,11 +7,13 @@ and timelines to Telegram via Bot API (<=50MB) or Pyrogram MTProto (up to 2GB),
 and packages clean releases into ./output/.
 """
 
+import html
 import json
 import os
 import shutil
 import subprocess
 import sys
+import zipfile
 
 from audio_utils import (
     embed_chapters_into_audio,
@@ -58,11 +60,27 @@ def run_async(coro):
     return asyncio.run(coro)
 
 
-def send_telegram_message(text: str, chat_id=None, token=None, parse_mode: str = "HTML") -> bool:
-    """Sends a text message to Telegram chat."""
+def send_telegram_message(
+    text: str,
+    chat_id=None,
+    token=None,
+    parse_mode: str = "HTML",
+    reply_markup: dict = None,
+    disable_web_page_preview: bool = False,
+) -> bool:
+    """Sends a text message (optionally with inline keyboard buttons) to Telegram chat."""
     b_token, c_id = get_credentials(chat_id, token)
     if not b_token or not c_id:
         return False
+
+    payload = {
+        "chat_id": c_id,
+        "text": text,
+        "parse_mode": parse_mode,
+        "disable_web_page_preview": disable_web_page_preview,
+    }
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
 
     cmd = [
         "curl",
@@ -70,21 +88,24 @@ def send_telegram_message(text: str, chat_id=None, token=None, parse_mode: str =
         "-X",
         "POST",
         f"https://api.telegram.org/bot{b_token}/sendMessage",
+        "-H",
+        "Content-Type: application/json",
         "-d",
-        f"chat_id={c_id}",
-        "--data-urlencode",
-        f"text={text}",
-        "-d",
-        f"parse_mode={parse_mode}",
-        "-d",
-        "disable_web_page_preview=false",
+        json.dumps(payload),
     ]
     res = subprocess.run(cmd, capture_output=True, text=True)
     return res.returncode == 0 and '"ok":true' in res.stdout
 
 
-def send_telegram_photo(image_path: str, caption: str = "", chat_id=None, token=None) -> bool:
-    """Sends a cover/thumbnail photo directly to Telegram."""
+def send_telegram_photo(
+    image_path: str,
+    caption: str = "",
+    chat_id=None,
+    token=None,
+    reply_markup: dict = None,
+    parse_mode: str = "HTML",
+) -> bool:
+    """Sends a cover/thumbnail photo (with optional HTML caption & inline buttons) directly to Telegram."""
     if not image_path or not os.path.exists(image_path):
         return False
     b_token, c_id = get_credentials(chat_id, token)
@@ -103,7 +124,9 @@ def send_telegram_photo(image_path: str, caption: str = "", chat_id=None, token=
         f"photo=@{image_path}",
     ]
     if caption:
-        cmd.extend(["-F", f"caption={caption}", "-F", "parse_mode=HTML"])
+        cmd.extend(["-F", f"caption={caption}", "-F", f"parse_mode={parse_mode}"])
+    if reply_markup:
+        cmd.extend(["-F", f"reply_markup={json.dumps(reply_markup)}"])
     res = subprocess.run(cmd, capture_output=True, text=True)
     return res.returncode == 0 and '"ok":true' in res.stdout
 
@@ -190,6 +213,8 @@ def upload_via_pyrogram(
     token=None,
     thumb_path: str = None,
     as_audio: bool = False,
+    title: str = None,
+    performer: str = None,
 ) -> bool:
     """Uploads files up to 2GB to Telegram via Pyrogram MTProto."""
     api_id, api_hash = get_mtproto_credentials()
@@ -219,7 +244,12 @@ def upload_via_pyrogram(
         ) as app:
             valid_thumb = thumb_path if (thumb_path and os.path.exists(thumb_path)) else None
             if as_audio or ext in (".mp3", ".opus", ".wav", ".m4a", ".flac"):
-                await app.send_audio(chat_id=chat_target, audio=filepath, caption=caption, thumb=valid_thumb)
+                kwargs = {"chat_id": chat_target, "audio": filepath, "caption": caption, "thumb": valid_thumb}
+                if title:
+                    kwargs["title"] = title
+                if performer:
+                    kwargs["performer"] = performer
+                await app.send_audio(**kwargs)
             elif ext in (".jpg", ".jpeg", ".png", ".webp"):
                 await app.send_photo(chat_id=chat_target, photo=filepath, caption=caption)
             else:
@@ -234,7 +264,15 @@ def upload_via_pyrogram(
         return False
 
 
-def send_telegram_file(filepath: str, caption: str = "", chat_id=None, token=None, thumb_path: str = None) -> bool:
+def send_telegram_file(
+    filepath: str,
+    caption: str = "",
+    chat_id=None,
+    token=None,
+    thumb_path: str = None,
+    title: str = None,
+    performer: str = None,
+) -> bool:
     """Sends a file to Telegram via Bot API (<=50MB) or Pyrogram MTProto (>50MB)."""
     if not filepath or not os.path.exists(filepath):
         return False
@@ -251,7 +289,15 @@ def send_telegram_file(filepath: str, caption: str = "", chat_id=None, token=Non
 
     if file_bytes > MAX_BOT_API_SIZE:
         print(f"[i] File '{filename}' is {file_mb} MB (>50MB Bot API limit). Trying Pyrogram MTProto...", flush=True)
-        if upload_via_pyrogram(filepath, caption=caption, chat_id=c_id, token=b_token, thumb_path=thumb_path):
+        if upload_via_pyrogram(
+            filepath,
+            caption=caption,
+            chat_id=c_id,
+            token=b_token,
+            thumb_path=thumb_path,
+            title=title,
+            performer=performer,
+        ):
             return True
         return False
 
@@ -275,6 +321,11 @@ def send_telegram_file(filepath: str, caption: str = "", chat_id=None, token=Non
         cmd.extend(["-F", f"caption={caption}", "-F", "parse_mode=HTML"])
     if thumb_path and os.path.exists(thumb_path):
         cmd.extend(["-F", f"thumb=@{thumb_path}"])
+    if endpoint == "sendAudio":
+        if title:
+            cmd.extend(["-F", f"title={title}"])
+        if performer:
+            cmd.extend(["-F", f"performer={performer}"])
 
     res = subprocess.run(cmd, capture_output=True, text=True)
     if res.returncode == 0 and '"ok":true' in res.stdout:
@@ -282,6 +333,28 @@ def send_telegram_file(filepath: str, caption: str = "", chat_id=None, token=Non
         return True
     print(f"[!] Telegram upload returned: {res.stdout}", flush=True)
     return False
+
+
+def create_subtitles_pack_zip(
+    base_path: str,
+    subtitles_path: str = None,
+    srt_path: str = None,
+    lrc_path: str = None,
+    timeline_path: str = None,
+) -> str:
+    """Bundles existing subtitle/timeline companions into a single compact ZIP archive."""
+    items = [p for p in (srt_path, lrc_path, subtitles_path, timeline_path) if p and os.path.exists(p)]
+    if not items:
+        return ""
+    zip_path = f"{base_path}_subtitles_pack.zip"
+    try:
+        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for item in items:
+                zf.write(item, arcname=os.path.basename(item))
+        return zip_path
+    except Exception as e:
+        print(f"[!] Failed to create subtitles zip pack: {e}", flush=True)
+        return ""
 
 
 def send_audio_bundle(
@@ -296,10 +369,12 @@ def send_audio_bundle(
     series_title: str = "",
     chapter_range: str = "",
     try_hf_fallback: bool = True,
+    author: str = "",
+    duration_str: str = "",
 ) -> bool:
     """
-    Delivers complete audio release bundle (cover, audio, .srt, .lrc, _subtitles.json, _timeline.json)
-    to Telegram and ./output/.
+    Delivers complete audio release bundle (cover card, tagged audio track,
+    and compacted subtitle zip pack) to Telegram and ./output/.
     """
     bundle_to_output(
         cover_path=cover_path,
@@ -315,24 +390,50 @@ def send_audio_bundle(
         print("[i] Telegram credentials not set; release saved in ./output/.", flush=True)
         return False
 
-    if cover_path and os.path.exists(cover_path):
-        send_telegram_photo(cover_path, caption=f"🎨 <b>Cover Art:</b>\n📖 {title or series_title}", chat_id=c_id, token=b_token)
-
     if not audio_path or not os.path.exists(audio_path):
         return False
 
     aud_mb = round(os.path.getsize(audio_path) / (1024 * 1024), 2)
-    aud_cap = caption or f"🎧 <b>{title or os.path.basename(audio_path)}</b>\n📦 Size: {aud_mb} MB"
-    delivered = send_telegram_file(audio_path, caption=aud_cap, chat_id=c_id, token=b_token, thumb_path=cover_path)
+    safe_series = html.escape(str(series_title or "Audiobook"))
+    safe_title = html.escape(str(title or os.path.basename(audio_path)))
+    dur_suffix = f"  ·  ⏱️ {html.escape(duration_str)}" if duration_str else ""
 
-    for extra_path, label in [
-        (srt_path, "📝 <b>SRT Subtitles</b>"),
-        (lrc_path, "🎤 <b>Synced LRC Lyrics</b>"),
-        (subtitles_path, "📄 <b>Subtitles Manifest (JSON)</b>"),
-        (timeline_path, "⏱️ <b>Chapter Timeline (JSON)</b>"),
-    ]:
-        if extra_path and os.path.exists(extra_path):
-            send_telegram_file(extra_path, caption=f"{label}: <code>{os.path.basename(extra_path)}</code>", chat_id=c_id, token=b_token)
+    if cover_path and os.path.exists(cover_path):
+        cover_cap = (
+            f"🎧 <b>{safe_title}</b>\n"
+            f"📖 {safe_series}\n"
+            f"📦 {aud_mb} MB{dur_suffix}"
+        )
+        send_telegram_photo(cover_path, caption=cover_cap, chat_id=c_id, token=b_token)
+
+    track_title = title or chapter_range or os.path.splitext(os.path.basename(audio_path))[0]
+    track_performer = f"{series_title} · {author}" if (series_title and author and author != "Unknown Writer") else (series_title or "Audiobook")
+    aud_cap = caption or f"🎧 <b>{safe_title}</b> · 📦 {aud_mb} MB{dur_suffix}"
+    delivered = send_telegram_file(
+        audio_path,
+        caption=aud_cap,
+        chat_id=c_id,
+        token=b_token,
+        thumb_path=cover_path,
+        title=track_title,
+        performer=track_performer,
+    )
+
+    base_stem = os.path.splitext(audio_path)[0]
+    pack_zip = create_subtitles_pack_zip(
+        base_stem,
+        subtitles_path=subtitles_path,
+        srt_path=srt_path,
+        lrc_path=lrc_path,
+        timeline_path=timeline_path,
+    )
+    if pack_zip and os.path.exists(pack_zip):
+        send_telegram_file(
+            pack_zip,
+            caption="🗂️ <b>Subtitles & Metadata Pack</b> (SRT · LRC · JSON)",
+            chat_id=c_id,
+            token=b_token,
+        )
 
     if not delivered and try_hf_fallback and os.getenv("HF_TOKEN"):
         print("[i] Audio >50MB without MTProto; routing through Hugging Face fallback...", flush=True)
@@ -355,13 +456,15 @@ def send_audio_bundle(
             aud_rec = res.get("audio") or {}
             dl_url = aud_rec.get("download_url", "")
             if dl_url:
+                buttons = [[{"text": f"🎧 Download Audio ({aud_mb} MB)", "url": dl_url}]]
+                buttons.append([{"text": "🌐 Open Web Player", "url": "https://huggingface.co/spaces/ausable14/novels-stream"}])
                 send_telegram_message(
-                    f"🎧 <b>Audiobook Ready (>50MB HF Link):</b>\n"
-                    f"📖 {series_title} — {chapter_range}\n"
-                    f"<a href=\"{dl_url}\">👉 Download Audio ({aud_mb} MB)</a>\n"
-                    f"🌐 https://huggingface.co/spaces/ausable14/novels-stream",
+                    f"🎧 <b>Audiobook Ready (&gt;50 MB Fallback)</b>\n"
+                    f"📖 {safe_series} · Chapters {html.escape(str(chapter_range))}",
                     chat_id=c_id,
                     token=b_token,
+                    reply_markup={"inline_keyboard": buttons},
+                    disable_web_page_preview=True,
                 )
                 return True
         except Exception as exc:
