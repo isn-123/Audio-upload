@@ -1,0 +1,83 @@
+name: 🎯 Process Missing Chapters (Audio-Only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      upload_target:
+        description: '📤 Upload Destination Target'
+        required: true
+        type: choice
+        options:
+          - hf
+          - telegram
+          - none
+        default: 'hf'
+
+permissions:
+  contents: write
+
+jobs:
+  missed-chapters-pipeline:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 📁 Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 🐍 Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: 🎬 Set up FFmpeg
+        run: |
+          if ! command -v ffmpeg &> /dev/null; then
+            sudo apt-get update && sudo apt-get install -y ffmpeg
+          fi
+          ffmpeg -version | head -n 1
+
+      - name: 📦 Install Python Dependencies
+        run: pip install -r requirements.txt
+
+      - name: 📥 Extract Missed Chapters from missed_ch/
+        env:
+          PYTHONUNBUFFERED: "1"
+        run: python3 -u extract_novel_chapters.py --only-missing
+
+      - name: 💾 Archive Processed Missed Archives
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git pull --rebase origin main || true
+          git add missed_ch/
+          git diff --cached --quiet && echo "No missed archive changes" || (git commit -m "Archive processed missed chapters [skip ci]" && git push origin main)
+
+      - name: 🎧 Synthesize & Upload Missed Chapters Audio
+        env:
+          PYTHONUNBUFFERED: "1"
+          FISH_AUDIO_API_KEY: ${{ secrets.FISH_AUDIO_API_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_REPO: ${{ secrets.HF_REPO || 'ausable14/DB' }}
+          HF_FOLDER: ${{ secrets.HF_FOLDER || '' }}
+          UPLOAD_TARGET: ${{ github.event.inputs.upload_target || 'hf' }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+        run: |
+          TARGET="${{ github.event.inputs.upload_target || 'hf' }}"
+          python3 -u generate_and_upload.py -i ./chapters/ --upload-target "$TARGET"
+
+      - name: 📦 Upload Audio Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: missed-audio-release-${{ github.run_id }}
+          path: output/
+          if-no-files-found: ignore
+          retention-days: 7

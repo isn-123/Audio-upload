@@ -1,0 +1,48 @@
+# Credentials & Secrets (NEVER COMMIT)
+token.json
+client_secret.json
+token_backup.json
+*.pem
+*.key
+.env
+
+# Generated audio, subtitles, timelines, and cache
+*.mp3
+*.mp4
+*.wav
+*.opus
+*.m4a
+*.srt
+*.lrc
+*_cache/
+*_subtitles.json
+*_timeline.json
+chapters/
+output/
+hf_downloaded_parts/
+hf_auto_stitch_parts/
+temp_*
+*.log
+
+# Python & IDE
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+
+# Keep config, state, fonts, and directory guides
+!config.json
+!state.json
+!Skynight.otf
+!missed_ch/README.md
+!missed_ch/.gitkeep
+!novel/README.md
+!novel/.gitkeep
+novel/*.zip
+novel/*.jpg
+novel/*.jpeg
+novel/*.png
+novel/*.webp
+missed_ch/completed/
+/*_cover.jpg
+assets/

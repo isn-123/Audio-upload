@@ -1,0 +1,208 @@
+name: ⚡ Run Audio Pipeline on Kaggle CPU
+
+on:
+  schedule:
+    # Triggers automatically every 24 hours at 00:00 UTC
+    - cron: '0 0 * * *'
+
+  workflow_dispatch:
+    inputs:
+      novel:
+        description: '📖 Novel Name (Leave blank for schedule_matrix)'
+        required: false
+        type: string
+        default: ''
+      chapters:
+        description: '🎯 Chapters (e.g. 1-50, 81-100, or blank for auto-counter)'
+        required: false
+        type: string
+        default: ''
+      count:
+        description: '📦 Chapters per Audio Batch (e.g. 20, 50)'
+        required: false
+        type: string
+        default: ''
+      runners:
+        description: '🏃 Number of Parallel Runners (Leave blank for state.json)'
+        required: false
+        type: string
+        default: ''
+      matrix_queue:
+        description: '📋 Custom Queue Matrix (e.g. "Shadow Slave:2x50, Reverend Insanity:2x20")'
+        required: false
+        type: string
+        default: ''
+      upload_target:
+        description: '📤 Upload Destination Target (hf, telegram, none)'
+        required: true
+        type: choice
+        options:
+          - hf
+          - telegram
+          - none
+        default: 'hf'
+      mode:
+        description: '⚙️ Pipeline Mode: audio_only (Independent Runners), part_audio (Parallel Parts + Master Stitch), stitch_only'
+        required: false
+        type: choice
+        options:
+          - audio_only
+          - part_audio
+          - stitch_only
+        default: 'audio_only'
+      use_gpu:
+        description: '🎮 Use Kaggle T4 GPU (only needed for Whisper forced alignment)'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  prepare-matrix:
+    name: 📋 Calculate Multi-Runner Matrix
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+      count: ${{ steps.set-matrix.outputs.count }}
+    steps:
+      - name: 📥 Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: 🐍 Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 🔢 Compute Runner Matrix
+        id: set-matrix
+        run: |
+          CMD="python3 matrix_scheduler.py --github-output"
+          if [ -n "${{ github.event.inputs.mode }}" ]; then
+            CMD="$CMD --mode \"${{ github.event.inputs.mode }}\""
+          fi
+          if [ -n "${{ github.event.inputs.novel }}" ]; then
+            CMD="$CMD --novel \"${{ github.event.inputs.novel }}\""
+          fi
+          if [ -n "${{ github.event.inputs.chapters }}" ]; then
+            CMD="$CMD --chapters \"${{ github.event.inputs.chapters }}\""
+          fi
+          if [ -n "${{ github.event.inputs.count }}" ]; then
+            CMD="$CMD --count \"${{ github.event.inputs.count }}\""
+          fi
+          if [ -n "${{ github.event.inputs.runners }}" ]; then
+            CMD="$CMD --runners \"${{ github.event.inputs.runners }}\""
+          fi
+          if [ -n "${{ github.event.inputs.matrix_queue }}" ]; then
+            CMD="$CMD --queue \"${{ github.event.inputs.matrix_queue }}\""
+          fi
+          eval $CMD
+
+  launch-kaggle-runners:
+    name: 🚀 Runner #${{ matrix.runner_id }} - ${{ matrix.novel }} (Ch ${{ matrix.chapters }})
+    needs: prepare-matrix
+    runs-on: ubuntu-latest
+    strategy:
+      matrix: ${{ fromJson(needs.prepare-matrix.outputs.matrix) }}
+      fail-fast: false
+    steps:
+      - name: 📥 Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: 🐍 Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 📦 Install Kaggle CLI
+        run: pip install --upgrade kaggle requests six
+
+      - name: ⚡ Trigger Kaggle Execution (Runner #${{ matrix.runner_id }})
+        env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME || 'mlitus' }}
+          FISH_AUDIO_API_KEY: ${{ secrets.FISH_AUDIO_API_KEY }}
+          GH_PAT: ${{ secrets.GH_PAT }}
+          GH_REPO_SLUG: ${{ github.repository }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_REPO: ${{ secrets.HF_REPO || 'ausable14/DB' }}
+          HF_FOLDER: ${{ secrets.HF_FOLDER || '' }}
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          UPLOAD_TARGET: ${{ github.event.inputs.upload_target || 'hf' }}
+          RUNNER_ID: ${{ matrix.runner_id }}
+          BATCH_LABEL: ${{ matrix.batch_label }}
+        run: |
+          mkdir -p ~/.kaggle
+          echo "$KAGGLE_API_TOKEN" > ~/.kaggle/access_token
+          chmod 600 ~/.kaggle/access_token
+
+          TARGET="${{ github.event.inputs.upload_target || 'hf' }}"
+          MODE="${{ matrix.mode || github.event.inputs.mode || 'audio_only' }}"
+          GPU_FLAG=""
+          if [ "${{ github.event.inputs.use_gpu }}" = "true" ]; then
+            GPU_FLAG="--gpu"
+          fi
+
+          python3 trigger_kaggle.py \
+            --runner-id "${{ matrix.runner_id }}" \
+            --batch-label "${{ matrix.batch_label }}" \
+            --novel "${{ matrix.novel }}" \
+            --chapters "${{ matrix.chapters }}" \
+            --count "${{ matrix.count }}" \
+            --upload-target "$TARGET" \
+            --mode "$MODE" \
+            --part-num "${{ matrix.part_num || matrix.runner_id }}" \
+            --total-parts "${{ matrix.total_parts || 1 }}" \
+            --full-chapter-range "${{ matrix.full_chapter_range || matrix.chapters }}" \
+            --final-target "$TARGET" \
+            $GPU_FLAG
+
+  advance-state-pointers:
+    name: 💾 Auto-Advance state.json Pointers
+    needs: [prepare-matrix, launch-kaggle-runners]
+    if: always() && github.event.inputs.mode != 'stitch_only'
+    runs-on: ubuntu-latest
+    steps:
+      - name: 📥 Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GH_PAT || secrets.GITHUB_TOKEN }}
+
+      - name: 🐍 Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 🔄 Advance Next Start Chapter in state.json
+        run: |
+          CMD="python3 matrix_scheduler.py --advance"
+          if [ -n "${{ github.event.inputs.novel }}" ]; then
+            CMD="$CMD --novel \"${{ github.event.inputs.novel }}\""
+          fi
+          if [ -n "${{ github.event.inputs.chapters }}" ]; then
+            CMD="$CMD --chapters \"${{ github.event.inputs.chapters }}\""
+          fi
+          if [ -n "${{ github.event.inputs.count }}" ]; then
+            CMD="$CMD --count \"${{ github.event.inputs.count }}\""
+          fi
+          if [ -n "${{ github.event.inputs.runners }}" ]; then
+            CMD="$CMD --runners \"${{ github.event.inputs.runners }}\""
+          fi
+          if [ -n "${{ github.event.inputs.matrix_queue }}" ]; then
+            CMD="$CMD --queue \"${{ github.event.inputs.matrix_queue }}\""
+          fi
+          eval $CMD
+
+      - name: 📤 Commit & Push Updated state.json
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git pull --rebase origin main || true
+          git add state.json
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Auto-advance state.json to next batch [skip ci]" && git push origin main)

@@ -1,0 +1,69 @@
+{
+  "active_novel": "Shadow Slave",
+  "schedule_matrix": [
+    {
+      "novel": "Tensura",
+      "runners": 0,
+      "chapters_per_video": 0
+    },
+    {
+      "novel": "Reverend Insanity",
+      "runners": 2,
+      "chapters_per_video": 20
+    },
+    {
+      "novel": "Shadow Slave",
+      "runners": 0,
+      "chapters_per_video": 50
+    }
+  ],
+  "novels": {
+    "Reverend Insanity": {
+      "next_start_episode": 81,
+      "chapters_per_video": 20,
+      "daily_count": 20
+    },
+    "Kidnapped Dragons": {
+      "next_start_episode": 621,
+      "chapters_per_video": 40,
+      "daily_count": 40
+    },
+    "Shadow Slave": {
+      "next_start_episode": 10028,
+      "chapters_per_video": 50,
+      "daily_count": 50,
+      "include_part_label": false
+    },
+    "A Wimp's Strategy Guide to Conquer the Tower": {
+      "next_start_episode": 558,
+      "chapters_per_video": 50,
+      "daily_count": 50
+    },
+    "Barbarian in a Failed Game": {
+      "next_start_episode": 341,
+      "chapters_per_video": 40,
+      "daily_count": 40
+    },
+    "Shujinkou no Osananajimi": {
+      "next_start_episode": 0,
+      "chapters_per_video": 8,
+      "daily_count": 8
+    },
+    "My Slain Dragon Bride": {
+      "next_start_episode": 421,
+      "chapters_per_video": 30,
+      "daily_count": 30
+    },
+    "Tensura": {
+      "next_start_episode": 137,
+      "chapters_per_video": 8,
+      "daily_count": 8,
+      "include_part_label": true
+    },
+    "Shadow Slave (Patreon)": {
+      "next_start_episode": 3233,
+      "chapters_per_video": 1,
+      "daily_count": 1
+    }
+  }
+}

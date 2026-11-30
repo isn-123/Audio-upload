@@ -1,0 +1,117 @@
+name: 🎧 Automated Audio-Only Audiobook Pipeline
+
+on:
+  workflow_dispatch:
+    inputs:
+      novel:
+        description: 'Novel Name (Leave blank to use active novel)'
+        required: false
+      chapters:
+        description: 'Chapter Selection (e.g. 3, 8, 13 or 1-5, 10 or blank for auto-counter)'
+        required: false
+      count:
+        description: 'Chapters per Batch (Leave blank to use novel setting in state.json)'
+        required: false
+      upload_target:
+        description: '📤 Upload Destination Target'
+        required: true
+        type: choice
+        options:
+          - hf
+          - telegram
+          - none
+        default: 'hf'
+      align:
+        description: '📝 Subtitle Alignment Mode'
+        required: false
+        type: choice
+        options:
+          - cadence
+          - whisper
+        default: 'cadence'
+
+permissions:
+  contents: write
+
+jobs:
+  audio-pipeline:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 📁 Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 🐍 Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: 🎬 Set up FFmpeg
+        run: |
+          if ! command -v ffmpeg &> /dev/null; then
+            sudo apt-get update && sudo apt-get install -y ffmpeg
+          fi
+          ffmpeg -version | head -n 1
+
+      - name: 📦 Install Python Dependencies
+        run: |
+          pip install -r requirements.txt
+          if [ "${{ github.event.inputs.align }}" = "whisper" ]; then
+            pip install torch --index-url https://download.pytorch.org/whl/cpu
+            pip install openai-whisper
+          fi
+
+      - name: 📥 Prepare Novel Chapters (GDrive / Local ZIP)
+        env:
+          PYTHONUNBUFFERED: "1"
+        run: |
+          NOVEL_NAME="${{ github.event.inputs.novel }}"
+          CHAPTER_SPEC="${{ github.event.inputs.chapters }}"
+          COUNT="${{ github.event.inputs.count }}"
+          CMD="python3 -u extract_novel_chapters.py"
+          if [ -n "$NOVEL_NAME" ]; then CMD="$CMD --novel \"$NOVEL_NAME\""; fi
+          if [ -n "$CHAPTER_SPEC" ]; then CMD="$CMD --chapters \"$CHAPTER_SPEC\""; fi
+          if [ -n "$COUNT" ]; then CMD="$CMD --count \"$COUNT\""; fi
+          eval $CMD
+
+      - name: 💾 Commit Updated State to Repository
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git pull --rebase origin main || true
+          git add state.json
+          git diff --cached --quiet && echo "No state changes" || (git commit -m "Auto-advance state.json to next batch [skip ci]" && git push origin main)
+
+      - name: 🎧 Synthesize, Master & Upload Audio
+        env:
+          PYTHONUNBUFFERED: "1"
+          FISH_AUDIO_API_KEY: ${{ secrets.FISH_AUDIO_API_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_REPO: ${{ secrets.HF_REPO || 'ausable14/DB' }}
+          HF_FOLDER: ${{ secrets.HF_FOLDER || '' }}
+          UPLOAD_TARGET: ${{ github.event.inputs.upload_target || 'hf' }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+        run: |
+          COUNT="${{ github.event.inputs.count }}"
+          TARGET="${{ github.event.inputs.upload_target || 'hf' }}"
+          ALIGN="${{ github.event.inputs.align || 'cadence' }}"
+          CMD="python3 -u generate_and_upload.py -i ./chapters/ --upload-target \"$TARGET\" --align \"$ALIGN\""
+          if [ -n "$COUNT" ]; then CMD="$CMD --chapters-per-batch \"$COUNT\""; fi
+          eval $CMD
+
+      - name: 📦 Upload Audio & Subtitle Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: audiobook-audio-release-${{ github.run_id }}
+          path: output/
+          if-no-files-found: ignore
+          retention-days: 7
