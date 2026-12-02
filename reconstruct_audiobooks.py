@@ -360,12 +360,17 @@ def align_and_audit_segments(
         for w in unmatched_streak:
             u_tokens.extend(w["tokens"])
         best_global = max((w["best_score"] for w in unmatched_streak), default=0.0)
-        if u_dur >= 25.0 and len(u_tokens) >= 60 and best_global < 0.12:
+        unique_ratio = (len(set(u_tokens)) / max(1, len(u_tokens))) if u_tokens else 1.0
+        sample_txt = " ".join(u_tokens[:28])
+        # Only auto-exclude non-story speech when proven repetitive loop/gibberish (0.0 match + very low lexical diversity).
+        # Any plausible narration that merely failed strict 4-gram matching is preserved and flagged for manual review.
+        if u_dur >= 35.0 and len(u_tokens) >= 80 and best_global == 0.0 and unique_ratio < 0.22:
             excluded_spans.append({
                 "start": round(u_start, 3),
                 "end": round(u_end, 3),
                 "reason": "confirmed_unmatched_corrupt_audio",
                 "word_count": len(u_tokens),
+                "unique_ratio": round(unique_ratio, 3),
             })
             anomalies.append({
                 "type": "confirmed_mismatch",
@@ -373,6 +378,7 @@ def align_and_audit_segments(
                 "end": round(u_end, 3),
                 "duration": round(u_dur, 2),
                 "best_score": best_global,
+                "sample_text": sample_txt,
                 "action": "excluded_confirmed_invalid",
                 "confident": True,
             })
@@ -383,6 +389,7 @@ def align_and_audit_segments(
                 "end": round(u_end, 3),
                 "duration": round(u_dur, 2),
                 "best_score": best_global,
+                "sample_text": sample_txt,
                 "action": "preserved_for_manual_review",
                 "confident": False,
             })
@@ -716,15 +723,30 @@ def _reencode_keep_intervals_to_opus(
         cur_lbl = out_lbl
 
     fc = ";".join(parts)
+    fc_script = None
+    if len(keep_intervals) > 8:
+        fc_script = os.path.join(os.path.dirname(os.path.abspath(out_opus)), f".fc_{os.getpid()}.txt")
+        with open(fc_script, "w", encoding="utf-8") as f:
+            f.write(fc)
+        fc_args = ["-filter_complex_script", fc_script]
+    else:
+        fc_args = ["-filter_complex", fc]
     cmd = [
         "ffmpeg", "-y", "-hide_banner", "-loglevel", "warning",
         "-i", src_mp3,
-        "-filter_complex", fc,
+        *fc_args,
         "-map", cur_lbl,
         "-c:a", "libopus", "-b:a", f"{bitrate}k", "-vbr", "on", "-application", "audio",
         out_opus,
     ]
-    res = subprocess.run(cmd, capture_output=True, text=True)
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True)
+    finally:
+        if fc_script and os.path.exists(fc_script):
+            try:
+                os.remove(fc_script)
+            except Exception:
+                pass
     return res.returncode == 0 and os.path.exists(out_opus) and os.path.getsize(out_opus) > 1024
 
 
