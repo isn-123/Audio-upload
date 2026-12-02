@@ -899,6 +899,7 @@ class TestOptimizationReconstructionAndSync(unittest.TestCase):
                 else:
                     with patch.object(ra, "get_audio_duration", return_value=2.5), \
                          patch.object(ra, "detect_audio_silences", return_value=[]), \
+                         patch.object(ra, "detect_whisper_silence_gaps", return_value=([], [])), \
                          patch.object(ra, "_reencode_keep_intervals_to_opus", side_effect=fake_reencode), \
                          patch.object(ra, "generate_chapter_thumbnail", side_effect=lambda **kw: open(kw["output_path"], "wb").write(b"RIFF\x00\x00\x00\x00WEBPVP8 ") or True), \
                          patch.object(ra, "embed_chapters_into_audio", return_value=True), \
@@ -1078,6 +1079,60 @@ class TestOptimizationReconstructionAndSync(unittest.TestCase):
             self.assertIn("Test Novel/deadbeef11112222.dat", paths)
             self.assertIn("Test Novel/cafe333344445555.dat", paths)
             self.assertIn("Test Novel/babe666677778888.dat", paths)
+
+    def test_lotm_whisper_gap_flicker_and_duplicate_guards(self):
+        import reconstruct_audiobooks as ra
+
+        # 1. Whisper no-speech gaps: quiet room-tone (-42 dB) becomes dead silence, loud >=20s gap becomes review flag
+        segs = [
+            {"start": 0.0, "end": 10.0, "text": "alpha"},
+            {"start": 40.0, "end": 55.0, "text": "beta"},
+            {"start": 85.0, "end": 100.0, "text": "gamma"},
+        ]
+
+        def fake_vol(path, st, dur):
+            if 9.0 <= st <= 11.0:
+                return (-42.5, -34.0)
+            return (-21.0, -14.0)
+
+        with patch.object(ra, "_measure_span_volume_db", side_effect=fake_vol):
+            dead, non_sp = ra.detect_whisper_silence_gaps("dummy.mp3", segs, total_duration=100.0, min_gap_sec=6.0)
+        self.assertEqual(len(dead), 1)
+        self.assertEqual(dead[0]["duration"], 30.0)
+        self.assertEqual(len(non_sp), 1)
+        self.assertEqual(non_sp[0]["duration"], 30.0)
+
+        # 2. Local single-window blip Ch 43 -> Ch 74 -> Ch 44 & short <45s repeat preservation
+        ch43 = " ".join(f"dunn smith nighthawk blackthorn tingen clue{i}" for i in range(45))
+        ch44 = " ".join(f"old neil ritual mysticism potion formula{i}" for i in range(45))
+        ch74 = " ".join(f"qilangos hurricane creeping hunger voyage sea{i}" for i in range(45))
+        chapters = {
+            43: {"number": 43, "title": "Ch 43", "sentences_display": [ch43], "tokens": ra._norm_tokens(ch43)},
+            44: {"number": 44, "title": "Ch 44", "sentences_display": [ch44], "tokens": ra._norm_tokens(ch44)},
+            74: {"number": 74, "title": "Ch 74", "sentences_display": [ch74], "tokens": ra._norm_tokens(ch74)},
+        }
+        idx = ra.build_chapter_ngram_index(chapters, n=4)
+        w_segs = [
+            {"start": 0.0, "end": 55.0, "text": ch43},
+            {"start": 56.0, "end": 72.0, "text": ch74},  # 16s local blip inside hint range 24-75
+            {"start": 73.0, "end": 135.0, "text": ch44},
+            {"start": 140.0, "end": 158.0, "text": ch44},  # 18s repeat -> preserved, not auto-cut
+        ]
+        audit = ra.align_and_audit_segments(
+            whisper_segments=w_segs,
+            chapters=chapters,
+            ngram_index=idx,
+            silences=dead,
+            hint_range=(24, 73),
+            total_duration=160.0,
+            non_speech_gaps=non_sp,
+        )
+        run_chs = [r["chapter"] for r in audit["chapter_runs"]]
+        self.assertEqual(run_chs, [43, 44])
+        self.assertFalse(any(a.get("type") == "out_of_order_chapter" for a in audit["anomalies"]))
+        self.assertFalse(any(s.get("reason") == "confirmed_duplicate_section" for s in audit["excluded_spans"]))
+        self.assertTrue(any(s.get("reason") == "confirmed_dead_silence" for s in audit["excluded_spans"]))
+        self.assertTrue(any(a.get("type") == "non_speech_audio_gap" for a in audit["anomalies"]))
 
 
 if __name__ == "__main__":

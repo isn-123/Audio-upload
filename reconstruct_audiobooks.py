@@ -248,7 +248,7 @@ def parse_silencedetect_output(stderr_text: str) -> list[dict]:
     return silences
 
 
-def detect_audio_silences(audio_path: str, noise_db: float = -52.0, min_duration_sec: float = 4.5) -> list[dict]:
+def detect_audio_silences(audio_path: str, noise_db: float = -40.0, min_duration_sec: float = 4.5) -> list[dict]:
     """Runs ffmpeg silencedetect on an audio file to locate dead-air segments."""
     cmd = [
         "ffmpeg", "-hide_banner", "-nostats", "-i", audio_path,
@@ -259,6 +259,76 @@ def detect_audio_silences(audio_path: str, noise_db: float = -52.0, min_duration
     return parse_silencedetect_output(res.stderr or "")
 
 
+def _measure_span_volume_db(audio_path: str, start_sec: float, duration_sec: float) -> tuple[float, float]:
+    """Returns `(mean_volume_db, max_volume_db)` for `[start_sec, start_sec + duration_sec]`."""
+    cmd = [
+        "ffmpeg", "-hide_banner", "-nostats",
+        "-ss", f"{max(0.0, start_sec):.3f}",
+        "-t", f"{max(0.1, duration_sec):.3f}",
+        "-i", audio_path,
+        "-vn", "-af", "volumedetect", "-f", "null", "-",
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    stderr = res.stderr or ""
+    m_mean = re.search(r"mean_volume:\s*(-?[0-9]+(?:\.[0-9]+)?)\s*dB", stderr)
+    m_max = re.search(r"max_volume:\s*(-?[0-9]+(?:\.[0-9]+)?)\s*dB", stderr)
+    mean_db = float(m_mean.group(1)) if m_mean else 0.0
+    max_db = float(m_max.group(1)) if m_max else 0.0
+    return mean_db, max_db
+
+
+def detect_whisper_silence_gaps(
+    audio_path: str,
+    whisper_segments: list[dict],
+    total_duration: float,
+    min_gap_sec: float = 6.0,
+) -> tuple[list[dict], list[dict]]:
+    """
+    Finds gaps between Whisper VAD speech segments (`>= min_gap_sec`) and verifies
+    their acoustic loudness via `ffmpeg volumedetect` so low-level room tone/ambient
+    noise silences missed by fixed `-52dB` thresholds are caught without harming music.
+    Returns `(confirmed_dead_silences, non_speech_audio_gaps)`.
+    """
+    if not whisper_segments or total_duration <= 0:
+        return [], []
+
+    candidate_gaps = []
+    first_st = float(whisper_segments[0]["start"])
+    if first_st >= min_gap_sec:
+        candidate_gaps.append((0.0, first_st))
+    prev_end = float(whisper_segments[0]["end"])
+    for seg in whisper_segments[1:]:
+        cur_st = float(seg["start"])
+        if cur_st - prev_end >= min_gap_sec:
+            candidate_gaps.append((prev_end, cur_st))
+        prev_end = max(prev_end, float(seg["end"]))
+    if total_duration - prev_end >= min_gap_sec:
+        candidate_gaps.append((prev_end, total_duration))
+
+    dead_silences = []
+    non_speech_gaps = []
+    for st, en in candidate_gaps:
+        dur = en - st
+        mean_db, max_db = _measure_span_volume_db(audio_path, st, dur)
+        if mean_db <= -36.0 or max_db <= -28.0:
+            dead_silences.append({
+                "start": round(st, 3),
+                "end": round(en, 3),
+                "duration": round(dur, 3),
+                "mean_db": mean_db,
+                "max_db": max_db,
+            })
+        elif dur >= 20.0:
+            non_speech_gaps.append({
+                "start": round(st, 3),
+                "end": round(en, 3),
+                "duration": round(dur, 3),
+                "mean_db": mean_db,
+                "max_db": max_db,
+            })
+    return dead_silences, non_speech_gaps
+
+
 def align_and_audit_segments(
     whisper_segments: list[dict],
     chapters: dict[int, dict],
@@ -267,6 +337,7 @@ def align_and_audit_segments(
     hint_range: tuple[int, int] = None,
     total_duration: float = 0.0,
     silence_trim_threshold_sec: float = 6.0,
+    non_speech_gaps: list[dict] = None,
 ) -> dict:
     """
     Aligns Whisper-transcribed audio segments against ALL novel chapters, detecting:
@@ -323,8 +394,37 @@ def align_and_audit_segments(
     excluded_spans = []
     review_reasons = []
 
+    for ng in (non_speech_gaps or []):
+        anomalies.append({
+            "type": "non_speech_audio_gap",
+            "start": ng["start"],
+            "end": ng["end"],
+            "duration": ng["duration"],
+            "mean_db": ng.get("mean_db"),
+            "max_db": ng.get("max_db"),
+            "action": "preserved_for_manual_review",
+            "confident": False,
+        })
+        review_reasons.append(
+            f"Long non-speech audio gap ({ng['duration']:.1f}s at {ng['start']:.1f}s-{ng['end']:.1f}s, mean={ng.get('mean_db', 0):.1f}dB)"
+        )
+
     # 1. Flag & schedule trimming for abnormal dead silences >= silence_trim_threshold_sec
-    for sil in silences:
+    merged_silences = []
+    for sil in sorted(silences, key=lambda x: float(x["start"])):
+        if float(sil["duration"]) < silence_trim_threshold_sec:
+            continue
+        if merged_silences and float(sil["start"]) <= merged_silences[-1]["end"] + 1.0:
+            merged_silences[-1]["end"] = max(merged_silences[-1]["end"], float(sil["end"]))
+            merged_silences[-1]["duration"] = round(merged_silences[-1]["end"] - merged_silences[-1]["start"], 3)
+        else:
+            merged_silences.append({
+                "start": float(sil["start"]),
+                "end": float(sil["end"]),
+                "duration": float(sil["duration"]),
+            })
+
+    for sil in merged_silences:
         if sil["duration"] >= silence_trim_threshold_sec:
             # Keep 0.6s on either side (~1.2s natural breath/pause), exclude the inner dead void
             trim_start = round(sil["start"] + 0.6, 3)
@@ -484,26 +584,61 @@ def align_and_audit_segments(
     if filtered_chapter_runs:
         chapter_runs = filtered_chapter_runs
 
+    # 3b. Suppress short 1-2 window stray spikes sandwiched between adjacent local chapters (e.g. Ch 43 -> Ch 74 blip -> Ch 44)
+    if len(chapter_runs) >= 3:
+        locally_clean_runs = []
+        for idx_r, run in enumerate(chapter_runs):
+            r_dur = max(0.0, run["end"] - run["start"])
+            r_avg = sum(run["scores"]) / max(1, len(run["scores"]))
+            ch = run["chapter"]
+            is_local_blip = False
+            if 0 < idx_r < len(chapter_runs) - 1 and (
+                r_dur < 25.0 or (r_dur < 55.0 and len(run.get("scores", [])) <= 2 and r_avg < 0.72)
+            ):
+                prev_ch = chapter_runs[idx_r - 1]["chapter"]
+                next_ch = chapter_runs[idx_r + 1]["chapter"]
+                if abs(next_ch - prev_ch) <= 3 and abs(ch - prev_ch) >= 4 and abs(ch - next_ch) >= 4:
+                    is_local_blip = True
+            if is_local_blip:
+                anomalies.append({
+                    "type": "ignored_outlier_window_match",
+                    "chapter": ch,
+                    "start": round(run["start"], 3),
+                    "end": round(run["end"], 3),
+                    "duration": round(r_dur, 2),
+                    "avg_score": round(r_avg, 3),
+                    "action": "ignored_local_flicker_preserved_audio",
+                    "confident": False,
+                })
+                continue
+            locally_clean_runs.append(run)
+        if locally_clean_runs:
+            chapter_runs = locally_clean_runs
+
     # 4. Detect duplicate replays across chapter_runs
     seen_runs_by_ch = defaultdict(list)
     final_runs = []
     for run in chapter_runs:
         ch = run["chapter"]
         prev_list = seen_runs_by_ch[ch]
+        r_dur = max(0.0, run["end"] - run["start"])
         is_dup = False
+        short_repeat = False
         run_shingles = run.get("seen_shingles") or set()
         for prev in prev_list:
-            # Check token/shingle overlap between separate runs of the same chapter
+            ov = 0.0
             if run_shingles and prev.get("seen_shingles"):
                 ov = len(run_shingles.intersection(prev["seen_shingles"])) / max(1, min(len(run_shingles), len(prev["seen_shingles"])))
-                if ov >= 0.68:
-                    is_dup = True
-                    break
+            sm_ratio = 0.0
             if len(run["tokens"]) >= 35 and len(prev["tokens"]) >= 35:
-                sm = difflib.SequenceMatcher(None, prev["tokens"][:250], run["tokens"][:250])
-                if sm.ratio() >= 0.72:
-                    is_dup = True
-                    break
+                sm_ratio = difflib.SequenceMatcher(None, prev["tokens"][:250], run["tokens"][:250]).ratio()
+
+            # Require >= 45s & >= 50 tokens to auto-exclude duplicate replays safely
+            if r_dur >= 45.0 and len(run["tokens"]) >= 50 and (ov >= 0.72 or sm_ratio >= 0.76):
+                is_dup = True
+                break
+            elif 15.0 <= r_dur < 45.0 and len(run["tokens"]) >= 25 and (ov >= 0.78 or sm_ratio >= 0.80):
+                short_repeat = True
         if is_dup:
             excluded_spans.append({
                 "start": round(run["start"], 3),
@@ -520,6 +655,16 @@ def align_and_audit_segments(
                 "confident": True,
             })
         else:
+            if short_repeat:
+                anomalies.append({
+                    "type": "short_possible_repeat",
+                    "chapter": ch,
+                    "start": round(run["start"], 3),
+                    "end": round(run["end"], 3),
+                    "duration": round(r_dur, 2),
+                    "action": "preserved_short_repeat",
+                    "confident": False,
+                })
             run["avg_score"] = round(sum(run["scores"]) / max(1, len(run["scores"])), 4)
             seen_runs_by_ch[ch].append(run)
             final_runs.append(run)
@@ -543,14 +688,17 @@ def align_and_audit_segments(
             })
 
     for idx in range(1, len(final_runs)):
-        if final_runs[idx]["chapter"] < final_runs[idx - 1]["chapter"]:
-            msg = f"Out-of-order transition Ch {final_runs[idx - 1]['chapter']} -> Ch {final_runs[idx]['chapter']} at {final_runs[idx]['start']:.1f}s"
+        cur_r = final_runs[idx]
+        prev_r = final_runs[idx - 1]
+        cur_dur = max(0.0, cur_r["end"] - cur_r["start"])
+        if cur_r["chapter"] < prev_r["chapter"] - 1 or (cur_r["chapter"] < prev_r["chapter"] and cur_dur >= 45.0):
+            msg = f"Out-of-order transition Ch {prev_r['chapter']} -> Ch {cur_r['chapter']} at {cur_r['start']:.1f}s"
             review_reasons.append(msg)
             anomalies.append({
                 "type": "out_of_order_chapter",
-                "from_chapter": final_runs[idx - 1]["chapter"],
-                "to_chapter": final_runs[idx]["chapter"],
-                "at_sec": round(final_runs[idx]["start"], 2),
+                "from_chapter": prev_r["chapter"],
+                "to_chapter": cur_r["chapter"],
+                "at_sec": round(cur_r["start"], 2),
                 "action": "preserved_for_manual_review",
                 "confident": False,
             })
@@ -1036,19 +1184,27 @@ def reconstruct_novel(
         _stream_download_with_retry(dl_url, local_mp3, expected_size=a_it.get("size"))
 
         dur = get_audio_duration(local_mp3) or 0.0
-        silences = detect_audio_silences(local_mp3, noise_db=-52.0, min_duration_sec=4.5)
+        silences = detect_audio_silences(local_mp3, noise_db=-40.0, min_duration_sec=4.5)
         whisper_cache = os.path.join(part_dir, f"{os.path.splitext(raw_name)[0]}.whisper.json")
         w_segs = transcribe_audio_cached(local_mp3, whisper_cache, model_size=whisper_model)
+        w_silences, non_speech_gaps = detect_whisper_silence_gaps(
+            local_mp3,
+            w_segs,
+            total_duration=dur,
+            min_gap_sec=silence_threshold_sec,
+        )
+        all_silences = list(silences) + list(w_silences)
 
         hint = (nom_start, nom_end) if (nom_start and nom_end) else None
         audit = align_and_audit_segments(
             whisper_segments=w_segs,
             chapters=chapters,
             ngram_index=ngram_index,
-            silences=silences,
+            silences=all_silences,
             hint_range=hint,
             total_duration=dur,
             silence_trim_threshold_sec=silence_threshold_sec,
+            non_speech_gaps=non_speech_gaps,
         )
 
         # Determine true aligned chapter bounds
@@ -1064,8 +1220,10 @@ def reconstruct_novel(
             "aligned_range": range_label,
             "source_duration_sec": round(dur, 2),
             "chapters_detected": len(runs),
+            "chapter_timeline": [{"chapter": r["chapter"], "start": r["start"], "end": r["end"]} for r in runs],
             "skipped_chapters": audit["skipped_chapters"],
             "excluded_spans": audit["excluded_spans"],
+            "non_speech_gaps": non_speech_gaps,
             "needs_manual_review": audit["needs_manual_review"],
             "review_reasons": audit["review_reasons"],
         }
