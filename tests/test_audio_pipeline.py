@@ -788,6 +788,43 @@ class TestOptimizationReconstructionAndSync(unittest.TestCase):
             self.assertEqual(captured["input"], ["fake_pcm_array"])
             self.assertTrue(os.path.exists(cache_p))
 
+            # Also verify streaming multi-chunk mode when total_bytes > chunk_bytes
+            chunk_cache_p = os.path.join(tmp, "chunked.whisper.json")
+            chunk_inputs = []
+
+            class FakeChunkWhisperModel:
+                def __init__(self, *args, **kwargs):
+                    pass
+
+                def transcribe(self, inp, **kwargs):
+                    chunk_inputs.append(inp)
+                    return [FakeSeg()], {}
+
+            fake_fw2 = types.SimpleNamespace(WhisperModel=FakeChunkWhisperModel)
+            fake_np2 = types.SimpleNamespace(
+                int16="int16",
+                float32="float32",
+                fromfile=lambda path, dtype=None: _FakeIntArr(),
+                frombuffer=lambda buf, dtype=None: _FakeIntArr(),
+            )
+
+            def fake_subproc_large(cmd, **kw):
+                pcm_out = cmd[-1]
+                # 64,000 bytes == 32,000 samples == 2.0 sec -> 2 chunks of 1.0 sec (32,000 bytes each)
+                with open(pcm_out, "wb") as pf:
+                    pf.write(b"\x01\x00" * 32000)
+                return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            with patch.dict(sys.modules, {"faster_whisper": fake_fw2, "numpy": fake_np2}), \
+                 patch.object(ra.subprocess, "run", side_effect=fake_subproc_large):
+                c_segs = ra.transcribe_audio_cached(audio_p, chunk_cache_p, model_size="tiny.en", chunk_sec=1.0)
+
+            self.assertEqual(len(chunk_inputs), 2)
+            self.assertEqual(len(c_segs), 2)
+            self.assertEqual(c_segs[0]["start"], 0.0)
+            self.assertEqual(c_segs[1]["start"], 1.0)
+            self.assertEqual(c_segs[1]["end"], 2.5)
+
 
 if __name__ == "__main__":
     unittest.main()

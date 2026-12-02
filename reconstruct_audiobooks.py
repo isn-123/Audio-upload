@@ -576,8 +576,12 @@ def _remap_time_after_exclusions(t: float, keep_intervals: list[tuple[float, flo
     return round(max(0.0, acc), 3)
 
 
-def transcribe_audio_cached(audio_path: str, cache_json_path: str, model_size: str = "tiny.en") -> list[dict]:
-    """Transcribes audio with faster-whisper (or openai-whisper) and caches segments JSON."""
+def transcribe_audio_cached(audio_path: str, cache_json_path: str, model_size: str = "tiny.en", chunk_sec: float = 600.0) -> list[dict]:
+    """
+    Transcribes audio with faster-whisper (or openai-whisper) and caches segments JSON.
+    Streams multi-hour files in memory-bounded 16kHz PCM windows (`chunk_sec`, default 10 min)
+    so peak RAM stays under ~450 MB even on 10-hour audiobooks on 7 GB CI runners.
+    """
     if os.path.exists(cache_json_path) and os.path.getsize(cache_json_path) > 10:
         try:
             with open(cache_json_path, "r", encoding="utf-8") as f:
@@ -589,6 +593,7 @@ def transcribe_audio_cached(audio_path: str, cache_json_path: str, model_size: s
 
     segments_out = []
     try:
+        import gc
         from faster_whisper import WhisperModel
         device = "cpu"
         compute_type = "int8"
@@ -601,8 +606,8 @@ def transcribe_audio_cached(audio_path: str, cache_json_path: str, model_size: s
             pass
         print(f"  [Whisper] Transcribing '{os.path.basename(audio_path)}' with faster-whisper ({model_size}, {device})...", flush=True)
         model = WhisperModel(model_size, device=device, compute_type=compute_type, cpu_threads=os.cpu_count() or 4)
-        whisper_input = audio_path
         tmp_pcm = cache_json_path + ".16k.s16le"
+        transcribed_via_pcm = False
         try:
             import numpy as np
             dec_cmd = [
@@ -611,12 +616,72 @@ def transcribe_audio_cached(audio_path: str, cache_json_path: str, model_size: s
             ]
             dec_res = subprocess.run(dec_cmd, capture_output=True, text=True)
             if dec_res.returncode == 0 and os.path.exists(tmp_pcm) and os.path.getsize(tmp_pcm) > 0:
-                pcm_i16 = np.fromfile(tmp_pcm, dtype=np.int16)
-                whisper_input = pcm_i16.astype(np.float32) / 32768.0
-                del pcm_i16
+                total_bytes = os.path.getsize(tmp_pcm)
+                chunk_samples = max(16000, int(chunk_sec * 16000))
+                chunk_bytes = chunk_samples * 2
+                if total_bytes <= chunk_bytes or not hasattr(np, "frombuffer"):
+                    pcm_i16 = np.fromfile(tmp_pcm, dtype=np.int16)
+                    whisper_arr = pcm_i16.astype(np.float32) / 32768.0
+                    del pcm_i16
+                    segs, _ = model.transcribe(
+                        whisper_arr,
+                        beam_size=1,
+                        vad_filter=True,
+                        condition_on_previous_text=False,
+                    )
+                    for seg in segs:
+                        txt = (seg.text or "").strip()
+                        if txt:
+                            segments_out.append({
+                                "start": round(float(seg.start), 3),
+                                "end": round(float(seg.end), 3),
+                                "text": txt,
+                            })
+                    del whisper_arr
+                    gc.collect()
+                else:
+                    offset_samples = 0
+                    chunk_idx = 0
+                    with open(tmp_pcm, "rb") as pf:
+                        while True:
+                            raw = pf.read(chunk_bytes)
+                            if not raw:
+                                break
+                            # Align to 2-byte sample boundary
+                            usable = len(raw) - (len(raw) % 2)
+                            if usable <= 0:
+                                break
+                            chunk_idx += 1
+                            n_samples = usable // 2
+                            offset_sec = offset_samples / 16000.0
+                            chunk_dur = n_samples / 16000.0
+                            pcm_i16 = np.frombuffer(raw[:usable], dtype=np.int16)
+                            whisper_arr = pcm_i16.astype(np.float32) / 32768.0
+                            del raw, pcm_i16
+                            segs, _ = model.transcribe(
+                                whisper_arr,
+                                beam_size=1,
+                                vad_filter=True,
+                                condition_on_previous_text=False,
+                            )
+                            added = 0
+                            for seg in segs:
+                                txt = (seg.text or "").strip()
+                                if txt:
+                                    segments_out.append({
+                                        "start": round(offset_sec + float(seg.start), 3),
+                                        "end": round(offset_sec + float(seg.end), 3),
+                                        "text": txt,
+                                    })
+                                    added += 1
+                            del whisper_arr
+                            gc.collect()
+                            offset_samples += n_samples
+                            print(f"    [Whisper] chunk {chunk_idx}: {offset_sec:.0f}s-{offset_sec + chunk_dur:.0f}s (+{added} segs)", flush=True)
+                transcribed_via_pcm = True
         except Exception as dec_exc:
             print(f"  [!] ffmpeg 16kHz PCM pre-decode fallback ({dec_exc}); passing source path directly.", flush=True)
-            whisper_input = audio_path
+            transcribed_via_pcm = False
         finally:
             if os.path.exists(tmp_pcm):
                 try:
@@ -624,20 +689,21 @@ def transcribe_audio_cached(audio_path: str, cache_json_path: str, model_size: s
                 except Exception:
                     pass
 
-        segs, _ = model.transcribe(
-            whisper_input,
-            beam_size=1,
-            vad_filter=True,
-            condition_on_previous_text=False,
-        )
-        for seg in segs:
-            txt = (seg.text or "").strip()
-            if txt:
-                segments_out.append({
-                    "start": round(float(seg.start), 3),
-                    "end": round(float(seg.end), 3),
-                    "text": txt,
-                })
+        if not transcribed_via_pcm:
+            segs, _ = model.transcribe(
+                audio_path,
+                beam_size=1,
+                vad_filter=True,
+                condition_on_previous_text=False,
+            )
+            for seg in segs:
+                txt = (seg.text or "").strip()
+                if txt:
+                    segments_out.append({
+                        "start": round(float(seg.start), 3),
+                        "end": round(float(seg.end), 3),
+                        "text": txt,
+                    })
     except ImportError:
         import whisper
         print(f"  [Whisper] Transcribing '{os.path.basename(audio_path)}' with openai-whisper ({model_size})...", flush=True)

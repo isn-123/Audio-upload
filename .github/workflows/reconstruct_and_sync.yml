@@ -69,7 +69,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      max-parallel: 16
+      max-parallel: 20
       matrix:
         slice: ${{ fromJson(needs.plan-slices.outputs.slices) }}
     steps:
