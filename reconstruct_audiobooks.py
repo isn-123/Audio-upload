@@ -1026,7 +1026,7 @@ def _reencode_keep_intervals_to_opus(
             "ffmpeg", "-y", "-hide_banner", "-loglevel", "warning",
             "-i", src_mp3,
             "-map", "0:a", "-ac", "1", "-ar", str(sample_rate),
-            "-c:a", "libopus", "-b:a", f"{bitrate}k", "-vbr", "on", "-application", "audio",
+            "-c:a", "libopus", "-b:a", f"{bitrate}k", "-vbr", "on", "-application", "audio", "-compression_level", "5",
             out_opus,
         ]
         if keep_intervals and keep_intervals[0][1] > 0:
@@ -1059,7 +1059,7 @@ def _reencode_keep_intervals_to_opus(
         "-i", src_mp3,
         *fc_args,
         "-map", cur_lbl,
-        "-c:a", "libopus", "-b:a", f"{bitrate}k", "-vbr", "on", "-application", "audio",
+        "-c:a", "libopus", "-b:a", f"{bitrate}k", "-vbr", "on", "-application", "audio", "-compression_level", "5",
         out_opus,
     ]
     try:
