@@ -2,6 +2,7 @@
 """Shared audio, subtitle, timeline, chapter-marker, and metadata helpers."""
 
 import base64
+import io
 import json
 import os
 import re
@@ -468,6 +469,24 @@ def embed_chapters_into_audio(
         return False
 
 
+def _load_embeddable_cover_bytes(cover_path: str) -> tuple[bytes, str]:
+    """Reads cover art for ID3/Ogg embedding, transcoding WebP to JPEG in memory if PIL is installed."""
+    with open(cover_path, "rb") as f:
+        data = f.read()
+    low = cover_path.lower()
+    if low.endswith(".png"):
+        return data, "image/png"
+    if low.endswith(".webp") or data[:4] == b"RIFF":
+        try:
+            from PIL import Image
+            buf = io.BytesIO()
+            Image.open(io.BytesIO(data)).convert("RGB").save(buf, "JPEG", quality=92)
+            return buf.getvalue(), "image/jpeg"
+        except Exception:
+            return data, "image/webp"
+    return data, "image/jpeg"
+
+
 def embed_cover_in_audio(
     audio_path: str = None,
     cover_path: str = None,
@@ -495,12 +514,12 @@ def embed_cover_in_audio(
 
             audio = OggOpus(audio_path)
             if cover_path and os.path.exists(cover_path):
+                cov_bytes, cov_mime = _load_embeddable_cover_bytes(cover_path)
                 pic = Picture()
                 pic.type = 3
-                pic.mime = "image/png" if cover_path.lower().endswith(".png") else "image/jpeg"
+                pic.mime = cov_mime
                 pic.desc = "Cover"
-                with open(cover_path, "rb") as pf:
-                    pic.data = pf.read()
+                pic.data = cov_bytes
                 audio["METADATA_BLOCK_PICTURE"] = [base64.b64encode(pic.write()).decode("ascii")]
             if title:
                 audio["title"] = [title]
@@ -540,9 +559,7 @@ def embed_cover_in_audio(
                 audio.add_tags()
 
             if cover_path and os.path.exists(cover_path):
-                with open(cover_path, "rb") as f:
-                    cover_data = f.read()
-                mime = "image/png" if cover_path.lower().endswith(".png") else "image/jpeg"
+                cover_data, mime = _load_embeddable_cover_bytes(cover_path)
                 audio.tags.delall("APIC")
                 audio.tags.add(
                     APIC(encoding=3, mime=mime, type=3, desc="Cover", data=cover_data)

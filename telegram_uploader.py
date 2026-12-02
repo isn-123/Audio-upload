@@ -171,7 +171,7 @@ def bundle_to_output(
 
     if base:
         if not cover_path:
-            for cand in [f"{base}_cover.jpg", f"{base}_thumb.jpg"]:
+            for cand in [f"{base}_cover.webp", f"{base}_cover.jpg", f"{base}_thumb.webp", f"{base}_thumb.jpg"]:
                 if os.path.exists(cand):
                     _safe_copy(cand)
                     break

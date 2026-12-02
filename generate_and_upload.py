@@ -508,9 +508,10 @@ def process_single_chapter(
 
     resolved_author = _resolve_novel_author(series_title, default="Author")
     base = os.path.splitext(audio_path)[0]
-    cover_path = f"{base}_cover.jpg" if os.path.exists(f"{base}_cover.jpg") else None
+    cov_ext = str(load_config().get("cover_format", "webp")).lower().lstrip(".") or "webp"
+    cover_path = next((p for p in [f"{base}_cover.{cov_ext}", f"{base}_cover.webp", f"{base}_cover.jpg"] if os.path.exists(p)), None)
     if not cover_path:
-        cover_path = os.path.abspath(f"{base}_cover.jpg")
+        cover_path = os.path.abspath(f"{base}_cover.{cov_ext}")
         generate_cover_image(
             series_title=series_title,
             chapter_title=ch_title,
@@ -679,10 +680,11 @@ def process_multi_chapter_compilation(
         part_tag_filename = f"_Part{p_num}" if p_num else ""
         part_tag_title = f" (Part {p_num})" if (p_num and show_part_label) else ""
 
+        cov_ext = str(load_config().get("cover_format", "webp")).lower().lstrip(".") or "webp"
         compilation_base = f"{series_title} - Chapters {min_ch:02d}-{max_ch:02d}{part_tag_filename}"
         merged_ext = ".opus" if target_format == "opus" else (".mp3" if target_format == "mp3" else ".wav")
         merged_audio_path = os.path.abspath(f"{compilation_base}{merged_ext}")
-        merged_cover_path = os.path.abspath(f"{compilation_base}_cover.jpg")
+        merged_cover_path = os.path.abspath(f"{compilation_base}_cover.{cov_ext}")
         timeline_json_path = os.path.abspath(f"{compilation_base}_timeline.json")
         merged_subtitles_path = os.path.abspath(f"{compilation_base}_subtitles.json")
 

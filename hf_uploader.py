@@ -533,6 +533,7 @@ def upload_bundle_to_hf(
     lrc_path: str = None,
     package_as_zip: bool = False,
     extra_files: list = None,
+    defer_index: bool = False,
 ) -> dict:
     """
     Uploads the complete audio release bundle to Hugging Face dataset repo in a single
@@ -555,7 +556,18 @@ def upload_bundle_to_hf(
     if anchor:
         base = os.path.splitext(anchor)[0].replace("_youtube", "")
         if not cover_path or not os.path.exists(cover_path):
-            for cand in [f"{base}_cover.jpg", f"{base}_thumb.jpg", f"{base}.jpg", "novel/cover.jpg", "cover.jpg"]:
+            for cand in [
+                f"{base}_cover.webp",
+                f"{base}_cover.jpg",
+                f"{base}_thumb.webp",
+                f"{base}_thumb.jpg",
+                f"{base}.webp",
+                f"{base}.jpg",
+                "novel/cover.webp",
+                "novel/cover.jpg",
+                "cover.webp",
+                "cover.jpg",
+            ]:
                 if os.path.exists(cand):
                     cover_path = cand
                     break
@@ -709,11 +721,71 @@ def upload_bundle_to_hf(
         records_by_role[role] = rec
         new_records.append(rec)
 
-    if new_records:
+    if new_records and not defer_index:
         _update_remote_indexes(api, repo_id, repo_type, token, folder, new_records)
 
     records_by_role["all"] = new_records
     return records_by_role
+
+
+def upload_series_covers_to_hf(
+    series_title: str,
+    cover_path: str = None,
+    poster_path: str = None,
+    repo_id: str = None,
+    token: str = None,
+    path_in_repo: str = None,
+    repo_type: str = "dataset",
+) -> dict:
+    """
+    Uploads series-level cover (`cover.webp`) and hero poster (`poster.webp`) to the HF
+    novel folder and updates `<Novel>/db.json` with proper URLs and metadata so NovelsStream
+    syncs them onto the novel series card and hero header.
+    """
+    token = token or os.getenv("HF_TOKEN")
+    repo_id = repo_id or os.getenv("HF_REPO", "ausable14/DB")
+    folder = (path_in_repo if path_in_repo is not None else series_title).strip("/")
+    if not token:
+        raise ValueError("HF_TOKEN is required for Hugging Face upload.")
+    if HfApi is None:
+        raise ImportError("huggingface_hub package is not installed.")
+
+    worker_url = os.getenv("WORKER_URL", "https://dl.e-ux.workers.dev").rstrip("/")
+    api = HfApi(token=token)
+    uploaded = {}
+    new_records = []
+
+    for role, fpath, target_name in [
+        ("series_cover", cover_path, os.path.basename(cover_path) if cover_path else "cover.webp"),
+        ("series_poster", poster_path, os.path.basename(poster_path) if poster_path else "poster.webp"),
+    ]:
+        if not fpath or not os.path.exists(fpath):
+            continue
+        fid, disg_name = generate_disguised_name(fpath)
+        remote_path = f"{folder}/{disg_name}" if folder else disg_name
+        file_mb = round(os.path.getsize(fpath) / (1024 * 1024), 2)
+        api.upload_file(path_or_fileobj=fpath, path_in_repo=remote_path, repo_id=repo_id, repo_type=repo_type)
+        rec = {
+            "id": fid,
+            "role": role,
+            "original_name": target_name,
+            "disguised_name": disg_name,
+            "path": remote_path,
+            "size_mb": file_mb,
+            "series": series_title,
+            "image_format": os.path.splitext(target_name)[1].lower().lstrip(".") or "webp",
+            "direct_url": f"https://huggingface.co/datasets/{repo_id}/resolve/main/{remote_path}",
+            "download_url": f"{worker_url}/?repo={repo_id}&file={remote_path}&name={urllib.parse.quote(target_name)}",
+            "uploaded_at": _utc_iso(),
+        }
+        uploaded[role] = rec
+        new_records.append(rec)
+        print(f"[✓] [HF] [{role.upper()}] '{target_name}' -> {remote_path} ({file_mb:.2f} MB)", flush=True)
+
+    if new_records and not defer_index:
+        _update_remote_indexes(api, repo_id, repo_type, token, folder, new_records)
+
+    return uploaded
 
 
 if __name__ == "__main__":

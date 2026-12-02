@@ -1,0 +1,96 @@
+name: 🖼️ Optimize HF Images & Sync Series Covers
+
+on:
+  workflow_dispatch:
+    inputs:
+      quality:
+        description: 'WebP compression quality (1-100)'
+        required: false
+        default: '86'
+      use_hero_optimizer:
+        description: 'Attempt HeroOptimizer HF Space before local WebP'
+        required: false
+        type: boolean
+        default: false
+      include_thumbnails:
+        description: 'Also migrate root thumbnails/*.jpg (only enable if external consumers expect .webp)'
+        required: false
+        type: boolean
+        default: false
+      upload_series_covers:
+        description: 'Generate and upload series cover.webp & poster.webp with novel custom fonts'
+        required: false
+        type: boolean
+        default: true
+      trigger_sync:
+        description: 'Trigger NovelsStream /api/ext/sync after upload'
+        required: false
+        type: boolean
+        default: true
+
+jobs:
+  optimize-and-covers:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core libwebp-dev
+          pip install -r requirements.txt
+
+      - name: Run One-Time HF Image WebP Optimization
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_REPO: ausable14/DB
+        run: |
+          ARGS="--quality ${{ github.event.inputs.quality || '86' }} --report hf_image_optimization_report.json"
+          if [ "${{ github.event.inputs.use_hero_optimizer }}" = "true" ]; then
+            ARGS="$ARGS --use-hero-optimizer"
+          fi
+          if [ "${{ github.event.inputs.include_thumbnails }}" = "true" ]; then
+            ARGS="$ARGS --include-thumbnails"
+          fi
+          python3 -u optimize_hf_images.py $ARGS --verify-website
+
+      - name: Generate & Upload Series Covers & Posters (Custom Novel Fonts)
+        if: ${{ github.event.inputs.upload_series_covers != 'false' }}
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_REPO: ausable14/DB
+        run: |
+          python3 -u cover_generator.py --upload-hf --out-dir ./output_covers
+
+      - name: Trigger NovelsStream Sync & Verify Website
+        if: ${{ github.event.inputs.trigger_sync != 'false' }}
+        env:
+          NOVELS_STREAM_API_KEY: ${{ secrets.NOVELS_STREAM_API_KEY }}
+        run: |
+          python3 -u trigger_novels_stream_sync.py \
+            --novels reverend-insanity shadow-slave the-authors-pov the-nameless-extra-i-proofread-this-world \
+            --operations covers novel_metadata audiobook_metadata
+          python3 - <<'EOF'
+          import json
+          from optimize_hf_images import verify_website_images
+          checks = verify_website_images()
+          print("Live website verification:", json.dumps(checks, indent=2))
+          bad = [c for c in checks if not c.get("valid_image")]
+          if bad:
+              raise SystemExit(f"Verification failed for {len(bad)} image(s): {bad}")
+          EOF
+
+      - name: Upload Optimization Report & Generated Series Covers
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hf-image-optimization-artifacts
+          path: |
+            hf_image_optimization_report.json
+            output_covers/

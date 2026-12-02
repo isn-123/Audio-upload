@@ -431,9 +431,10 @@ def main():
     range_str = f"{min_ch}-{max_ch}" if min_ch != max_ch else f"{min_ch}"
 
     target_ext = os.path.splitext(audio_parts[0])[1] or ".opus"
+    cov_ext = str(config.get("cover_format", "webp")).lower().lstrip(".") or "webp"
     master_base = f"{clean_series} - Chapters {range_str}_Master"
     master_audio_path = os.path.abspath(args.output or f"{master_base}{target_ext}")
-    master_cover_path = os.path.abspath(f"{master_base}_cover.jpg")
+    master_cover_path = os.path.abspath(f"{master_base}_cover.{cov_ext}")
     master_timeline_path = os.path.abspath(f"{master_base}_timeline.json")
     master_subtitles_path = os.path.abspath(f"{master_base}_subtitles.json")
 

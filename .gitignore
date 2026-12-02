@@ -45,4 +45,7 @@ novel/*.png
 novel/*.webp
 missed_ch/completed/
 /*_cover.jpg
-assets/
+/*_cover.webp
+assets/*
+!assets/covers/
+!novel/Lord of the Mysteries_info.txt

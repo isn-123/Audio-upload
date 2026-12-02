@@ -284,7 +284,7 @@ class TestSchedulerCoverageAndStitching(unittest.TestCase):
         self.assertEqual(runners[1]["chapters"], "101-120")
 
     def test_no_hardcoded_secrets_in_repo(self):
-        forbidden = ["ghp_", "hf_" + "atYf", "KGAT_", "GOCSPX-"]
+        forbidden = ["ghp_", "hf_" + "atYf", "KGAT_", "GOCSPX-", "ns_live_"]
         for root, dirs, files in os.walk(REPO_ROOT):
             dirs[:] = [d for d in dirs if d not in (".git", "__pycache__")]
             for fname in files:
@@ -458,6 +458,245 @@ class TestPresentationAndTelegramPolish(unittest.TestCase):
             zip_cmd_str = " ".join(cmds[2])
             self.assertIn("sendDocument", zip_cmd_str)
             self.assertIn("_subtitles_pack.zip", zip_cmd_str)
+
+
+class TestContinuousNarrationAndGDriveStructure(unittest.TestCase):
+    def test_tail_merging_eliminates_short_chops_without_crossing_breaks(self):
+        paragraphs = [
+            "Chapter 1: Continuous Flow",
+            " ".join(["word"] * 100) + ".",
+            "Short trailing line without scene break.",
+            "***",
+            "After scene break line.",
+        ]
+        recs = ag.build_chunks_with_metadata(
+            paragraphs=paragraphs,
+            paragraphs_display=paragraphs,
+            max_words=150,
+            expressions=False,
+            min_words=30,
+        )
+        # Title + merged (100 + short trailing) + post-scene-break chunk = 3 chunks
+        self.assertEqual(len(recs), 3)
+        self.assertTrue(recs[0]["is_title"])
+        self.assertIn("Short trailing line without scene break.", recs[1]["spoken"])
+        self.assertTrue(recs[1]["scene_break_after"])
+        self.assertEqual(recs[2]["spoken"], "After scene break line.")
+
+    def test_rms_chunk_balancing_and_smooth_crossfade_joining(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            quiet_wav = os.path.join(tmp, "quiet.wav")
+            loud_wav = os.path.join(tmp, "loud.wav")
+            out_wav = os.path.join(tmp, "joined.wav")
+            with open(quiet_wav, "wb") as f:
+                f.write(_make_sine_wav_bytes(0.5, freq=220.0, amp=2000))
+            with open(loud_wav, "wb") as f:
+                f.write(_make_sine_wav_bytes(0.5, freq=220.0, amp=12000))
+
+            audio_mastering.balance_wav_chunks_rms([quiet_wav, loud_wav], is_title_flags=[False, False], max_shift_db=10.0)
+            q_db = audio_mastering.measure_wav_speech_rms_db(quiet_wav)
+            l_db = audio_mastering.measure_wav_speech_rms_db(loud_wav)
+            self.assertIsNotNone(q_db)
+            self.assertIsNotNone(l_db)
+            self.assertLess(abs(q_db - l_db), 1.5)
+
+            bridge_wav = os.path.join(tmp, "bridge.wav")
+            audio_mastering.create_comfort_noise_wav(bridge_wav, 0.14, sample_rate=48000)
+            b_dur = audio_utils.get_audio_duration(bridge_wav)
+            self.assertAlmostEqual(b_dur, 0.14, places=3)
+
+            timings = audio_mastering.join_wav_segments_smoothly(
+                [
+                    {"path": quiet_wav, "key": 0, "crossfade_ms": 0.0},
+                    {"path": bridge_wav, "key": None, "crossfade_ms": 14.0},
+                    {"path": loud_wav, "key": 1, "crossfade_ms": 14.0},
+                ],
+                out_wav,
+                sample_rate=48000,
+                channels=1,
+            )
+            self.assertIn(0, timings)
+            self.assertIn(1, timings)
+            self.assertAlmostEqual(timings[0][0], 0.0, places=3)
+            self.assertGreater(timings[1][0], timings[0][1])
+
+    def test_structured_gdrive_discovery_and_extensionless_chapters(self):
+        import extract_novel_chapters as enc
+        import novel_info_manager as nim
+
+        root_items = {
+            "items": [
+                {"id": "dir_audio", "name": "Audio", "type": "folder"},
+                {"id": "dir_chapters", "name": "Chapters", "type": "folder"},
+                {"id": "dir_meta", "name": "Metadata", "type": "folder"},
+            ]
+        }
+        meta_items = {
+            "items": [
+                {"id": "f_cov", "name": "cover.jpg", "download": "https://gd/cov", "size": 1000},
+                {"id": "f_bg", "name": "thumb_bg.png", "download": "https://gd/bg", "size": 2000},
+                {"id": "f_info", "name": "novelInfo.txt", "download": "https://gd/info", "size": 100},
+                {"id": "f_font", "name": "Shadow Slave.otf", "download": "https://gd/font", "size": 39448},
+            ]
+        }
+        chap_items = {
+            "items": [
+                {"id": "ch_noext", "name": "Chapter 3245 - God Heart", "mimeType": "text/plain", "download": "https://gd/3245"},
+                {"id": "ch_esc", "name": "Chapter 589 - #U201cSowing Discord#U201d.txt", "mimeType": "text/plain", "download": "https://gd/589"},
+            ]
+        }
+        aud_items = {
+            "items": [
+                {"id": "sub_019", "name": "019 - Shadow Slave - Chapters 1131-1200 | Full Audiobook", "mimeType": None, "size": None},
+            ]
+        }
+        sub019_items = {
+            "items": [
+                {"id": "mp3_019", "name": "019 - Shadow Slave - Chapters 1131-1200.mp3", "size": 284000000, "download": "https://gd/mp3"},
+                {"id": "epub_019", "name": "019 - Shadow Slave - Chapters 1131-1200.epub", "size": 163000, "download": "https://gd/epub"},
+            ]
+        }
+
+        def fake_fetch(fid, timeout=15):
+            s = str(fid)
+            if "dir_meta" in s:
+                return meta_items
+            if "dir_chapters" in s:
+                return chap_items
+            if "dir_audio" in s:
+                return aud_items
+            if "sub_019" in s:
+                return sub019_items
+            return root_items
+
+        with patch.object(enc, "_fetch_gdrive_folder_json", side_effect=fake_fetch):
+            disc = enc.discover_remote_novel_contents("root_ss", download_archives=False, include_audio_tree=True)
+
+        self.assertEqual(disc["structure"], "structured")
+        self.assertIn(3245, disc["chapters"])
+        self.assertIn(589, disc["chapters"])
+        self.assertEqual(disc["cover_item"]["name"], "cover.jpg")
+        self.assertEqual(disc["thumb_bg_item"]["name"], "thumb_bg.png")
+        self.assertEqual(len(disc["font_items"]), 1)
+        self.assertEqual(len(disc["audio_items"]), 1)
+        self.assertEqual(disc["audio_items"][0]["audio_item"]["name"], "019 - Shadow Slave - Chapters 1131-1200.mp3")
+
+        # LOTM fallback should never default author to Guiltythree
+        with patch.object(nim, "fetch_remote_novel_info", return_value={}):
+            lotm_info = nim.get_novel_info("Lord of the Mysteries")
+        self.assertEqual(lotm_info["author"], "Cuttlefish That Loves Diving")
+
+    def test_custom_font_resolution_and_cover_generation(self):
+        import cover_generator as cg
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fonts_dir = os.path.join(tmp, "fonts")
+            os.makedirs(fonts_dir)
+            fake_font = os.path.join(fonts_dir, "Lord of The Mysteries.otf")
+            with open(fake_font, "wb") as f:
+                f.write(b"\x00" * 2048)
+
+            resolved = cg.resolve_novel_font_path("Lord of the Mysteries", fonts_dir=fonts_dir, novel_dir=tmp)
+            self.assertEqual(resolved, os.path.abspath(fake_font))
+
+        try:
+            import PIL  # noqa: F401
+            has_pil = True
+        except ImportError:
+            has_pil = False
+
+        if has_pil:
+            with tempfile.TemporaryDirectory() as tmp:
+                thumb_out = os.path.join(tmp, "test_thumb.webp")
+                cov_out = os.path.join(tmp, "cover.webp")
+                pos_out = os.path.join(tmp, "poster.webp")
+                self.assertTrue(cg.generate_chapter_thumbnail("Lord of the Mysteries", "Chapters 1-23", "1-23", "Cuttlefish That Loves Diving", thumb_out))
+                self.assertTrue(cg.generate_series_cover("Lord of the Mysteries", cov_out))
+                self.assertTrue(cg.generate_series_poster("Lord of the Mysteries", pos_out))
+                with open(cov_out, "rb") as f:
+                    self.assertEqual(f.read(4), b"RIFF")
+
+
+class TestOptimizationReconstructionAndSync(unittest.TestCase):
+    def test_silencedetect_alignment_and_lotm_anomaly_isolation(self):
+        import reconstruct_audiobooks as ra
+
+        stderr_sample = (
+            "[silencedetect @ 0x1] silence_start: 120.5\n"
+            "[silencedetect @ 0x1] silence_end: 122.0 | silence_duration: 1.5\n"
+            "[silencedetect @ 0x1] silence_start: 300.0\n"
+            "[silencedetect @ 0x1] silence_end: 318.0 | silence_duration: 18.0\n"
+        )
+        silences = ra.parse_silencedetect_output(stderr_sample)
+        self.assertEqual(len(silences), 2)
+        self.assertEqual(silences[1]["duration"], 18.0)
+
+        ch1_txt = " ".join(f"klein crimson moon backlund tarot clocktower token{i}" for i in range(45))
+        ch2_txt = " ".join(f"roselle diary grey fog sefirah castle nighthawks sigil{i}" for i in range(45))
+        ch4_txt = " ".join(f"dunn smith beyonders evernight church sequence nine artifact{i}" for i in range(45))
+        chapters = {
+            1: {"number": 1, "title": "Chapter 1: Crimson", "sentences_display": [ch1_txt], "tokens": ra._norm_tokens(ch1_txt)},
+            2: {"number": 2, "title": "Chapter 2: Situation", "sentences_display": [ch2_txt], "tokens": ra._norm_tokens(ch2_txt)},
+            4: {"number": 4, "title": "Chapter 4: Divination", "sentences_display": [ch4_txt], "tokens": ra._norm_tokens(ch4_txt)},
+        }
+        idx = ra.build_chapter_ngram_index(chapters, n=4)
+
+        w_segs = [
+            {"start": 0.0, "end": 45.0, "text": ch1_txt},
+            # Duplicate replay of chapter 1
+            {"start": 50.0, "end": 95.0, "text": ch1_txt},
+            # Ambiguous unaligned speech that should be preserved & flagged for review (not deleted!)
+            {"start": 100.0, "end": 122.0, "text": " ".join(f"klein maybe partial unclear words{i}" for i in range(30))},
+            # Jumps straight to chapter 4 (skipping chapter 3!)
+            {"start": 318.0, "end": 370.0, "text": ch4_txt},
+        ]
+        audit = ra.align_and_audit_segments(
+            whisper_segments=w_segs,
+            chapters=chapters,
+            ngram_index=idx,
+            silences=silences,
+            hint_range=(1, 4),
+            total_duration=400.0,
+            silence_trim_threshold_sec=6.0,
+        )
+        # Silence >= 6s (300..318 -> inner 300.6..317.4) & duplicate ch1 (50..95) marked for exclusion
+        reasons = [s["reason"] for s in audit["excluded_spans"]]
+        self.assertIn("confirmed_dead_silence", reasons)
+        self.assertIn("confirmed_duplicate_section", reasons)
+        # Ambiguous section preserved & flagged rather than deleted
+        self.assertTrue(audit["needs_manual_review"])
+        self.assertNotIn("confirmed_unmatched_corrupt_audio", reasons)
+        # Skipped chapters 2 and 3 documented
+        self.assertIn(3, audit["skipped_chapters"])
+
+        keeps = ra.compute_keep_intervals(400.0, audit["excluded_spans"])
+        self.assertGreaterEqual(len(keeps), 3)
+        remapped = ra._remap_time_after_exclusions(370.0, keeps, crossfade_sec=0.025)
+        self.assertLess(remapped, 370.0)
+
+    def test_novels_stream_sync_client_polling_and_webp_magic(self):
+        import trigger_novels_stream_sync as sync_cli
+        import optimize_hf_images as ohi
+
+        self.assertTrue(ohi.is_webp_bytes(b"RIFF\x00\x00\x00\x00WEBPVP8 "))
+        self.assertFalse(ohi.is_webp_bytes(b"\xff\xd8\xff\xe0JFIF"))
+        self.assertIn("name=cover.webp", ohi.re_replace_url_name("https://dl.example/?repo=a&name=cover.jpg", "cover.webp"))
+
+        responses = [
+            {"ok": True, "novels": [{"id": "shadow-slave"}, {"id": "lord-of-the-mysteries"}]},
+            {"ok": True, "accepted": True, "jobId": "job_abc", "statusUrl": "/api/ext/sync/job_abc"},
+            {"ok": True, "job": {"id": "job_abc", "status": "running", "processedNovels": 1, "totalNovels": 2}},
+            {"ok": True, "job": {"id": "job_abc", "status": "completed", "processedNovels": 2, "totalNovels": 2}},
+        ]
+        with patch.object(sync_cli, "_api_request", side_effect=responses) as mock_req, \
+             patch("trigger_novels_stream_sync.time.sleep", return_value=None):
+            res = sync_cli.trigger_and_wait_sync(
+                api_key="test-key",
+                novel_ids=["shadow-slave", "lord-of-the-mysteries"],
+                poll_interval_sec=0.01,
+            )
+        self.assertEqual(res["job"]["status"], "completed")
+        self.assertEqual(mock_req.call_count, 4)
 
 
 if __name__ == "__main__":

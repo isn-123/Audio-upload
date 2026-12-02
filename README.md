@@ -8,9 +8,9 @@ An automated Python suite that extracts Web Novels and Light Novels from Google 
 
 - **Pure Audio Pipeline (No Video Rendering Overhead)**: Skips 12fps frame rendering and defaults Kaggle runners to **unlimited CPU** (zero weekly GPU quota burned).
 - **Lossless Intermediate WAV + Single-Pass Encoding**: Synthesizes chunks in lossless PCM WAV, eliminating double-lossy compression artifacts and Ogg boundary clicks.
-- **Studio Mastering (`audio_mastering.py`)**:
-  - Trims only leading/trailing dead air while preserving internal speech pacing.
-  - Adds 8ms anti-click edge fades and deterministic silence gaps (`0.65s` after chapter headers, `0.35s` between chunks, `0.95s` at scene breaks `***`/`---`).
+- **Continuous Studio Narration (`audio_mastering.py` & `audiobook_generator.py`)**:
+  - Groups consecutive narrative paragraphs into larger coherent blocks (`max_words=420`, `min_words=85`) with Fish Audio S2.1 long-form continuity (`latency=normal`, `chunk_length=300`, `condition_on_previous_chunks=true`).
+  - Preserves natural vocal breath tails (`-60dB` floor trim), equalizes inter-chunk RMS loudness before assembly, and uses smooth equal-power cosine crossfades & ultra-quiet `-64 dBFS` room-tone transitions (`0.14s` breath pause, `0.65s` after chapter titles, `0.90s` at scene breaks `***`/`---`).
   - Applies high-pass rumble filtering (`75 Hz`), gentle vocal compression, and **two-pass EBU R128 loudness normalization** (`-16 LUFS`, `-1.5 dBTP`).
 - **Fixed & Upgraded Fish Audio S2.1 Expressions**:
   - Sanitizes text *before* injecting Fish Audio S2.1 inline `[emotion]` cues (`[whispering]`, `[chuckle]`, `[laughing]`, `[shouting]`, `[sad]`, `[sigh]`, `[angry]`, `[gasping]`, `[excited]`) so tags survive into the TTS payload.
@@ -56,6 +56,7 @@ Configure these in **Settings → Secrets and variables → Actions** before run
 - `HF_TOKEN` — Hugging Face write token (`ausable14/DB`)
 - `KAGGLE_API_TOKEN` — Kaggle API token (for `run_on_kaggle.yml`)
 - `GH_PAT` — GitHub PAT with `repo` scope (so Kaggle runners can clone this private repo)
+- `NOVELS_STREAM_API_KEY` — NovelsStream external sync API Bearer token (`/api/ext/sync`)
 - `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` — Optional Telegram progress & release notifications
 - `TG_API_ID`, `TG_API_HASH` — Optional Pyrogram MTProto credentials for >50 MB Telegram uploads
 
@@ -63,13 +64,17 @@ Configure these in **Settings → Secrets and variables → Actions** before run
 
 ## 📁 Project Layout
 
-- `audiobook_generator.py` — Text extraction, narration cleaning, Fish Audio S2.1 synthesis, cover art, and subtitle generation
-- `audio_mastering.py` — Chunk validation, silence trimming, structural pauses, 2-pass `-16 LUFS` mastering, Whisper alignment
-- `audio_utils.py` — Duration probing, lossless audio stitching, SRT/LRC generation, chapter & cover embedding
+- `audiobook_generator.py` — Text extraction, narration cleaning, continuous multi-paragraph Fish Audio S2.1 synthesis (`max_words=420`, `latency=normal`), cover art, and subtitle generation
+- `cover_generator.py` — Novel-specific `.otf`/`.ttf` custom font renderer generating `1280x720` chapter thumbnails, `800x1200` (2:3) series covers, and `1920x1080` (16:9) series hero posters in WebP/JPEG
+- `audio_mastering.py` — Chunk validation, gentle `-60dB` boundary conditioning, inter-chunk RMS loudness balancing, smooth cosine crossfades & room-tone transitions, 2-pass `-16 LUFS` mastering, Whisper alignment
+- `audio_utils.py` — Duration probing, lossless audio stitching, SRT/LRC generation, chapter & WebP/JPEG cover embedding
 - `ambient_mixer.py` — Optional EQ-shaped rain/thunder ambient mixer (`normalize=0`)
 - `generate_and_upload.py` — Batch orchestrator & release dispatcher (`hf`, `telegram`, `none`)
 - `stitch_and_upload.py` — Multi-runner audio part stitcher
-- `extract_novel_chapters.py`, `novel_info_manager.py`, `matrix_scheduler.py` — GDrive/local ZIP chapter ingestion & `state.json` scheduler
+- `extract_novel_chapters.py`, `novel_info_manager.py`, `matrix_scheduler.py` — GDrive (hierarchical `Audio/|Chapters/|Metadata/` + flat folders) and local ZIP chapter/font/asset ingestion & `state.json` scheduler
+- `reconstruct_audiobooks.py` — Resumable existing-audiobook reconstructor, silence/corruption detector, Whisper-to-text alignment auditor (flagging uncertain LOTM mismatches for review), and HF bundle uploader
+- `optimize_hf_images.py` — Idempotent one-time Hugging Face image WebP optimizer preserving references & verifying replacements
+- `trigger_novels_stream_sync.py` — NovelsStream `/api/ext/sync` trigger & job-status poller (uses `NOVELS_STREAM_API_KEY` env secret)
 - `hf_uploader.py`, `telegram_uploader.py`, `telegram_tracker.py`, `telegram_bot.py` — Delivery & monitoring integrations
 - `trigger_kaggle.py`, `kaggle_notebook/audio-mega-pipeline.ipynb` — Kaggle CPU/GPU runner launcher
-- `.github/workflows/` — `run_on_kaggle.yml`, `audiobook_pipeline.yml`, `process_missed_chapters.yml`
+- `.github/workflows/` — `run_on_kaggle.yml`, `audiobook_pipeline.yml`, `process_missed_chapters.yml`, `optimize_hf_images.yml`, `reconstruct_and_sync.yml`, `ci.yml`

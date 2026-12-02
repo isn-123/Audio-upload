@@ -17,7 +17,10 @@ import shutil
 import argparse
 import urllib.request
 import urllib.error
-from bs4 import BeautifulSoup
+try:
+    from bs4 import BeautifulSoup
+except ImportError:
+    BeautifulSoup = None
 
 CONFIG_FILE = 'config.json'
 STATE_FILE = 'state.json'
@@ -39,17 +42,44 @@ def get_gdrive_url():
             pass
     return url or "https://gdrive-index-worker.cloud-dl.workers.dev/Novels"
 
+def _is_gdrive_folder(item):
+    if not isinstance(item, dict):
+        return False
+    if (item.get('type') or '').lower() == 'folder':
+        return True
+    if (item.get('mimeType') or '').lower() == 'application/vnd.google-apps.folder':
+        return True
+    if not item.get('download') and item.get('size') is None and item.get('id'):
+        name = item.get('name', '')
+        if not re.search(r'\.[a-z0-9]{1,6}$', name, re.I):
+            return True
+    return False
+
+
+def _decode_escaped_unicode(text: str) -> str:
+    if not text:
+        return ''
+    return re.sub(r'#U([0-9a-fA-F]{4})', lambda m: chr(int(m.group(1), 16)), text)
+
+
+def _fetch_gdrive_folder_json(folder_url_or_id, timeout=15):
+    url = folder_url_or_id
+    if not str(url).startswith('http'):
+        url = f"https://gdrive-index-worker.cloud-dl.workers.dev/?id={folder_url_or_id}"
+    req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode('utf-8'))
+
+
 def fetch_remote_novels(base_url=None):
     """Fetches dictionary of {normalized_name: folder_dict} from GDrive Cloudflare Index."""
     base_url = base_url or get_gdrive_url()
     try:
-        req = urllib.request.Request(base_url, headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'})
-        with urllib.request.urlopen(req, timeout=12) as resp:
-            data = json.loads(resp.read().decode('utf-8'))
+        data = _fetch_gdrive_folder_json(base_url, timeout=12)
         items = data.get('items', [])
         novels = {}
         for item in items:
-            if item.get('type') == 'folder':
+            if _is_gdrive_folder(item):
                 name = item.get('name', '').strip()
                 if name:
                     novels[name.lower()] = item
@@ -58,66 +88,151 @@ def fetch_remote_novels(base_url=None):
         print(f"[!] Note: Remote GDrive index check ({base_url}) skipped: {e}")
         return {}
 
-def fetch_remote_novel_contents(folder_url_or_id, download_archives=True):
-    """Fetches list of chapters, cover art, thumb background, and master zip from novel folder URL or ID."""
-    url = folder_url_or_id
-    if not url.startswith('http'):
-        url = f"https://gdrive-index-worker.cloud-dl.workers.dev/?id={folder_url_or_id}"
+
+def _parse_chapter_num_from_name(name: str):
+    cleaned = _decode_escaped_unicode(name)
+    m = re.search(r'(?:chapter|episode|ch|ep)[-_ ]*(\d+)', cleaned, re.I)
+    if m:
+        return int(m.group(1))
+    m2 = re.match(r'^0*(\d+)\b', os.path.basename(cleaned))
+    if m2:
+        return int(m2.group(1))
+    return None
+
+
+def discover_remote_novel_contents(folder_url_or_id, download_archives=True, include_audio_tree=True):
+    """
+    Discovers all chapters, zip archives, metadata assets, fonts, and audio files from a remote
+    GDrive novel folder — supporting both:
+    - Updated hierarchical structure: Audio/|Audios/, Chapters/, Metadata/
+    - Legacy flat structure: cover.*, thumb_bg.*, novelInfo.txt, *.zip, loose chapter files
+    """
+    result = {
+        'structure': 'flat',
+        'chapters': {},
+        'cover_item': None,
+        'thumb_bg_item': None,
+        'info_item': None,
+        'font_items': [],
+        'zip_items': [],
+        'audio_items': [],
+    }
     try:
-        req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'})
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            data = json.loads(resp.read().decode('utf-8'))
+        data = _fetch_gdrive_folder_json(folder_url_or_id, timeout=15)
         items = data.get('items', [])
         chapters = {}
-        cover_item = None
-        thumb_bg_item = None
-        info_item = None
         zip_items = []
+        subfolders = {}
 
-        for item in items:
+        def _process_meta_item(item):
             name = item.get('name', '').strip()
             name_lower = name.lower()
-
-            # Check for cover image
             if (name_lower.startswith('cover') or 'cover' in name_lower) and name_lower.endswith(('.jpg', '.jpeg', '.png', '.webp')):
-                cover_item = item
-                continue
-
-            # Check for thumbnail background
-            if ('thumb_bg' in name_lower or 'thumbnail_bg' in name_lower) and name_lower.endswith(('.jpg', '.jpeg', '.png', '.webp')):
-                thumb_bg_item = item
-                continue
-
-            # Check for novel metadata
+                if result['cover_item'] is None:
+                    result['cover_item'] = item
+                return True
+            if ('thumb_bg' in name_lower or 'thumbnail_bg' in name_lower or 'poster' in name_lower) and name_lower.endswith(('.jpg', '.jpeg', '.png', '.webp')):
+                if result['thumb_bg_item'] is None:
+                    result['thumb_bg_item'] = item
+                return True
             if name_lower == 'novelinfo.txt' or name_lower.endswith('_info.txt'):
-                info_item = item
-                continue
+                if result['info_item'] is None:
+                    result['info_item'] = item
+                return True
+            if name_lower.endswith(('.otf', '.ttf')):
+                result['font_items'].append(item)
+                return True
+            return False
 
-            # Check for master novel archive ZIP
+        def _process_chapter_candidate(item, from_chapters_dir=False):
+            name = item.get('name', '').strip()
+            name_lower = name.lower()
+            mime_lower = (item.get('mimeType') or '').lower()
             if name_lower.endswith('.zip'):
                 zip_items.append(item)
+                return
+            if not from_chapters_dir and _process_meta_item(item):
+                return
+            is_text_like = (
+                name_lower.endswith(('.txt', '.html', '.htm', '.xhtml', '.md'))
+                or mime_lower.startswith('text/')
+                or (from_chapters_dir and bool(re.search(r'(?:chapter|episode|ch|ep)\s*\d+', name, re.I)))
+            )
+            if not is_text_like:
+                return
+            ch_num = _parse_chapter_num_from_name(name)
+            if ch_num is not None:
+                enriched = dict(item)
+                enriched['source'] = 'remote'
+                chapters[ch_num] = enriched
+
+        for item in items:
+            if _is_gdrive_folder(item):
+                subfolders[item.get('name', '').strip().lower()] = item
                 continue
+            _process_chapter_candidate(item, from_chapters_dir=False)
 
-            # Extract chapter number from loose files
-            m = re.search(r'(?:chapter|episode|ch|ep)[-_ ]*(\d+)', name, re.I)
-            if m:
-                ch_num = int(m.group(1))
-                item['source'] = 'remote'
-                chapters[ch_num] = item
-            else:
-                m2 = re.search(r'(\d+)', name)
-                if m2:
-                    ch_num = int(m2.group(1))
-                    item['source'] = 'remote'
-                    chapters[ch_num] = item
+        meta_folder = subfolders.get('metadata')
+        chap_folder = subfolders.get('chapters') or subfolders.get('chapter')
+        audio_folder = subfolders.get('audio') or subfolders.get('audios')
+        if meta_folder or chap_folder or audio_folder:
+            result['structure'] = 'structured'
 
-        # Inspect and map contents of any master ZIP archive(s)
+        # 1. Inspect Metadata/ subfolder (takes precedence over stale root files if both exist)
+        if meta_folder and meta_folder.get('id'):
+            try:
+                m_items = _fetch_gdrive_folder_json(meta_folder.get('url') or meta_folder['id'], timeout=15).get('items', [])
+                for m_item in m_items:
+                    if not _is_gdrive_folder(m_item):
+                        _process_meta_item(m_item)
+            except Exception as me:
+                print(f"[!] Note scanning Metadata folder: {me}")
+
+        # 2. Inspect Chapters/ subfolder
+        if chap_folder and chap_folder.get('id'):
+            try:
+                c_items = _fetch_gdrive_folder_json(chap_folder.get('url') or chap_folder['id'], timeout=20).get('items', [])
+                for c_item in c_items:
+                    if not _is_gdrive_folder(c_item):
+                        _process_chapter_candidate(c_item, from_chapters_dir=True)
+            except Exception as ce:
+                print(f"[!] Note scanning Chapters folder: {ce}")
+
+        # 3. Inspect Audio/ or Audios/ tree (direct MP3/Opus files + numbered subfolders)
+        if include_audio_tree and audio_folder and audio_folder.get('id'):
+            try:
+                a_items = _fetch_gdrive_folder_json(audio_folder.get('url') or audio_folder['id'], timeout=20).get('items', [])
+                for a_item in a_items:
+                    aname = a_item.get('name', '').strip()
+                    alow = aname.lower()
+                    if _is_gdrive_folder(a_item) and a_item.get('id'):
+                        try:
+                            sub_items = _fetch_gdrive_folder_json(a_item.get('url') or a_item['id'], timeout=15).get('items', [])
+                            mp3s = [s for s in sub_items if s.get('name', '').lower().endswith(('.mp3', '.opus', '.m4a', '.m4b', '.wav'))]
+                            epubs = [s for s in sub_items if s.get('name', '').lower().endswith('.epub')]
+                            for m_it in mp3s:
+                                result['audio_items'].append({
+                                    'folder_name': aname,
+                                    'audio_item': m_it,
+                                    'epub_items': epubs,
+                                })
+                        except Exception as sub_err:
+                            print(f"[!] Note scanning audio subfolder '{aname}': {sub_err}")
+                    elif alow.endswith(('.mp3', '.opus', '.m4a', '.m4b', '.wav')):
+                        result['audio_items'].append({
+                            'folder_name': '',
+                            'audio_item': a_item,
+                            'epub_items': [],
+                        })
+            except Exception as ae:
+                print(f"[!] Note scanning Audio folder: {ae}")
+
+        # 4. Inspect and map contents of master ZIP archive(s) (both root & Chapters/)
         for z_item in zip_items:
             z_name = z_item.get('name')
             local_zip = os.path.join(NOVEL_DIR, z_name)
             expected_size = z_item.get('size')
 
-            # Download/cache if missing or incomplete
             if not os.path.exists(local_zip) or (expected_size and os.path.getsize(local_zip) != expected_size):
                 if download_archives:
                     print(f"[i] Downloading master archive '{z_name}' ({z_item.get('size_mb', '')}) from Google Drive...")
@@ -125,39 +240,44 @@ def fetch_remote_novel_contents(folder_url_or_id, download_archives=True):
                     try:
                         os.makedirs(NOVEL_DIR, exist_ok=True)
                         req_z = urllib.request.Request(download_url, headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'})
-                        with urllib.request.urlopen(req_z, timeout=60) as resp, open(local_zip, 'wb') as out_z:
+                        with urllib.request.urlopen(req_z, timeout=90) as resp, open(local_zip, 'wb') as out_z:
                             shutil.copyfileobj(resp, out_z)
                         print(f"[✓] Cached master archive -> {local_zip}")
                     except Exception as ze:
                         print(f"[!] Warning: Could not download remote zip '{z_name}': {ze}")
 
-            # Map chapters from local/cached zip
             if os.path.exists(local_zip):
                 try:
                     with zipfile.ZipFile(local_zip, 'r') as zf:
                         for inner_name in zf.namelist():
-                            if inner_name.lower().endswith(('.txt', '.html', '.htm', '.xhtml')) and not inner_name.startswith('.'):
-                                m = re.search(r'(?:chapter|episode|ch|ep)[-_ ]*(\d+)', inner_name, re.I)
-                                ch_num = int(m.group(1)) if m else None
-                                if ch_num is None:
-                                    m2 = re.search(r'(\d+)', inner_name)
-                                    if m2:
-                                        ch_num = int(m2.group(1))
-                                if ch_num and ch_num not in chapters:
+                            base_in = os.path.basename(inner_name)
+                            if not base_in or base_in.startswith('.'):
+                                continue
+                            if inner_name.lower().endswith(('.txt', '.html', '.htm', '.xhtml')):
+                                ch_num = _parse_chapter_num_from_name(base_in)
+                                if ch_num is not None and ch_num not in chapters:
                                     chapters[ch_num] = {
-                                        'name': os.path.basename(inner_name),
+                                        'name': _decode_escaped_unicode(base_in),
                                         'source': 'zip',
                                         'zip_path': local_zip,
                                         'inner_name': inner_name,
-                                        'size': zf.getinfo(inner_name).file_size
+                                        'size': zf.getinfo(inner_name).file_size,
                                     }
                 except Exception as ze:
                     print(f"[!] Warning: Could not read cached zip '{local_zip}': {ze}")
 
-        return chapters, cover_item, thumb_bg_item, info_item
+        result['chapters'] = chapters
+        result['zip_items'] = zip_items
+        return result
     except Exception as e:
         print(f"[!] Error reading remote novel contents: {e}")
-        return {}, None, None, None
+        return result
+
+
+def fetch_remote_novel_contents(folder_url_or_id, download_archives=True):
+    """Backward-compatible wrapper returning (chapters, cover_item, thumb_bg_item, info_item)."""
+    res = discover_remote_novel_contents(folder_url_or_id, download_archives=download_archives, include_audio_tree=False)
+    return res['chapters'], res['cover_item'], res['thumb_bg_item'], res['info_item']
 
 def find_remote_novel(novel_query, remote_novels):
     """Matches query to remote novels dict."""
@@ -199,12 +319,18 @@ def print_remote_status():
     for norm_name, item in sorted(novels.items()):
         name = item.get('name')
         folder_url = item.get('url') or f"https://gdrive-index-worker.cloud-dl.workers.dev/?id={item.get('id')}"
-        chapters, cover, thumb_bg, info = fetch_remote_novel_contents(folder_url)
+        disc = discover_remote_novel_contents(folder_url, download_archives=False, include_audio_tree=True)
+        chapters = disc['chapters']
+        cover = disc['cover_item']
+        thumb_bg = disc['thumb_bg_item']
+        info = disc['info_item']
+        fonts = disc.get('font_items', [])
+        audios = disc.get('audio_items', [])
         n_state = state.get("novels", {}).get(name, {})
         next_ep = n_state.get("next_start_episode", 1)
         
         is_active_marker = " (ACTIVE NOVEL)" if name.lower() == active.lower() else ""
-        print(f"\n📖 Novel: \033[1m{name}\033[0m{is_active_marker}")
+        print(f"\n📖 Novel: \033[1m{name}\033[0m{is_active_marker} [{disc['structure']}]")
         print(f"   • Folder ID: {item.get('id')}")
         print(f"   • Total Chapters on GDrive: {len(chapters)}")
         if chapters:
@@ -215,6 +341,9 @@ def print_remote_status():
             print(f"   • Pending Unprocessed on GDrive: {len(pending)} chapters (starting at Ch {pending[0] if pending else 'None'})")
         else:
             print(f"   • Chapter Range: (Empty folder)")
+        print(f"   • Audio Sources Found: {len(audios)}")
+        if fonts:
+            print(f"   • Fonts: {[f.get('name') for f in fonts]}")
         if cover:
             print(f"   • Cover Art: {cover.get('name')} ({cover.get('size_mb')})")
         else:
@@ -240,7 +369,12 @@ def process_remote_novel_extraction(novel_title, folder_item, target_chapters=No
     print(f"🔗 Folder URL: {folder_url}")
     print(f"============================================================")
     
-    chapters_map, cover_item, thumb_bg_item, info_item = fetch_remote_novel_contents(folder_url)
+    discovered = discover_remote_novel_contents(folder_url, download_archives=True, include_audio_tree=False)
+    chapters_map = discovered['chapters']
+    cover_item = discovered['cover_item']
+    thumb_bg_item = discovered['thumb_bg_item']
+    info_item = discovered['info_item']
+    font_items = discovered.get('font_items', [])
     if not chapters_map:
         print(f"[!] No chapters found in remote folder for {novel_title}.")
         return False
@@ -303,6 +437,26 @@ def process_remote_novel_extraction(novel_title, folder_item, target_chapters=No
         except Exception as e:
             print(f"[!] Note: Could not download remote novelInfo.txt: {e}")
 
+    # 1d. Download custom .otf/.ttf font(s) if available in Metadata/
+    for f_item in font_items:
+        f_name = f_item.get('name', '').strip()
+        f_url = f_item.get('download')
+        if f_name and f_url:
+            try:
+                req = urllib.request.Request(f_url, headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'})
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    f_bytes = resp.read()
+                if len(f_bytes) > 512:
+                    fonts_dir = os.path.abspath('./fonts')
+                    os.makedirs(fonts_dir, exist_ok=True)
+                    for font_dest in [os.path.join(fonts_dir, f_name), os.path.join(NOVEL_DIR, f_name)]:
+                        os.makedirs(os.path.dirname(font_dest) or '.', exist_ok=True)
+                        with open(font_dest, 'wb') as ff:
+                            ff.write(f_bytes)
+                    print(f"[✓] Downloaded novel font '{f_name}' -> ./fonts/{f_name} ({len(f_bytes) // 1024} KB)")
+            except Exception as e:
+                print(f"[!] Note: Could not download font '{f_name}': {e}")
+
     # 2. Determine chapters to extract
     chapters_to_extract = []
     is_manual_selection = False
@@ -363,7 +517,8 @@ def process_remote_novel_extraction(novel_title, folder_item, target_chapters=No
                 print(f"[✗] Failed to stream {filename} from {download_url}: {e}")
                 continue
             
-        clean_ch_name = os.path.splitext(os.path.basename(filename))[0]
+        clean_ch_name = _decode_escaped_unicode(os.path.basename(filename))
+        clean_ch_name = re.sub(r'\.(?:txt|html?|xhtml|md|zip|epub)$', '', clean_ch_name, flags=re.I)
         clean_ch_name = re.sub(r'^\d+\s*[-_ ]+\s*', '', clean_ch_name)
         clean_ch_name = re.sub(r'^(Volume\s*\d+[_ -]*|Episode\s*\d+[_ -]*|Chapter\s*\d+[_ -]*)+', '', clean_ch_name, flags=re.I)
         clean_ch_name = re.sub(r'^\d+\s*', '', clean_ch_name)
@@ -724,7 +879,8 @@ def process_novel_extraction(novel_title, master_zip_path, target_chapters=None,
             content_bytes = z.read(entry)
             last_extracted_num = max(last_extracted_num, ep_num)
             
-            clean_ch_name = os.path.splitext(os.path.basename(filename))[0]
+            clean_ch_name = _decode_escaped_unicode(os.path.basename(filename))
+            clean_ch_name = re.sub(r'\.(?:txt|html?|xhtml|md|zip|epub)$', '', clean_ch_name, flags=re.I)
             clean_ch_name = re.sub(r'^\d+\s*[-_ ]+\s*', '', clean_ch_name)
             clean_ch_name = re.sub(r'^(Volume\s*\d+[_ -]*|Episode\s*\d+[_ -]*|Chapter\s*\d+[_ -]*)+', '', clean_ch_name, flags=re.I)
             clean_ch_name = re.sub(r'^\d+\s*', '', clean_ch_name)

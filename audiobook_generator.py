@@ -45,6 +45,11 @@ from audio_utils import (
     get_audio_duration,
     load_config,
 )
+from cover_generator import (
+    extract_episode_subtitle,
+    generate_chapter_thumbnail,
+    wrap_text_lines,
+)
 
 
 class Color:
@@ -420,55 +425,6 @@ def sanitize_filename_component(text: str) -> str:
     return cleaned
 
 
-def extract_episode_subtitle(chapter_title: str) -> str:
-    """Extracts the descriptive subtitle from a chapter heading (e.g. 'Chapter 1: Foo' -> 'Foo')."""
-    if not chapter_title:
-        return ""
-    stripped = re.sub(
-        r"^(?:Vol(?:ume)?\.?\s*\d+\s*[-_:|–—]*\s*)?(?:Chapter|Ch\.?|Episode|Ep\.?|Part|Pt\.?)\s*\d+(?:\s*[-–]\s*\d+)?(?:\.\d+)?(?:\s*[-_:|–—]+\s*)?",
-        "",
-        str(chapter_title).strip(),
-        flags=re.IGNORECASE,
-    ).strip()
-    if not stripped or stripped.lower() in {"audiobook", "unknown title"}:
-        return ""
-    return stripped
-
-
-def wrap_text_lines(text: str, measure_width_fn, max_width: int, max_lines: int = 3) -> tuple:
-    """
-    Word-wraps text to fit within `max_width` pixels using `measure_width_fn(line) -> float`.
-    Returns `(lines, fits_all)` where `fits_all` is True iff all words fit within `max_lines`.
-    """
-    words = str(text or "").split()
-    if not words:
-        return ([""], True)
-
-    lines = []
-    current = ""
-    for word in words:
-        candidate = f"{current} {word}".strip() if current else word
-        if measure_width_fn(candidate) <= max_width or not current:
-            current = candidate
-        else:
-            lines.append(current)
-            current = word
-    if current:
-        lines.append(current)
-
-    fits_all = len(lines) <= max_lines and all(measure_width_fn(ln) <= max_width for ln in lines)
-    if len(lines) > max_lines:
-        lines = lines[:max_lines]
-        last = lines[-1]
-        while last and measure_width_fn(f"{last}...") > max_width:
-            if " " in last:
-                last = last.rsplit(" ", 1)[0]
-            else:
-                last = last[:-1]
-        lines[-1] = f"{last}..." if last else "..."
-    return (lines, fits_all)
-
-
 def generate_cover_image(
     series_title,
     chapter_title,
@@ -480,458 +436,18 @@ def generate_cover_image(
     part_num=None,
     total_parts=None,
 ):
-    """Generates a 1280x720 stylized audiobook cover image for embedding and previews."""
-    try:
-        from PIL import Image, ImageDraw, ImageFilter, ImageFont
-
-        base_poster_path = None
-        vol_num = None
-
-        is_tensura = bool(series_title and ("tensura" in series_title.lower() or "slime" in series_title.lower()))
-        if is_tensura:
-            text_to_search = f"{chapter_title} {chapter_number} {input_dir or ''}"
-            vol_match = re.search(r"Vol(?:ume)?\.?\s*(\d+)", text_to_search, re.I)
-            if vol_match:
-                vol_num = vol_match.group(1)
-            else:
-                try:
-                    ch_n = int(str(chapter_number).split("-")[0].strip())
-                    vol_ranges = [
-                        (1, 8, "12"), (9, 16, "13"), (17, 25, "14"), (26, 33, "15"),
-                        (34, 40, "16"), (41, 45, "17"), (46, 53, "18"), (54, 61, "19"),
-                        (62, 68, "20"), (69, 76, "21"), (77, 81, "22"), (82, 89, "23"),
-                    ]
-                    for lo, hi, v in vol_ranges:
-                        if lo <= ch_n <= hi:
-                            vol_num = v
-                            break
-                except Exception:
-                    pass
-
-            if vol_num:
-                cand = os.path.abspath(f"./novel/Tensura_Vol{vol_num}_cover.jpg")
-                if os.path.exists(cand):
-                    base_poster_path = cand
-
-            if not base_poster_path and input_dir and os.path.abspath(input_dir) != os.path.abspath("./novel"):
-                for name in ["cover.jpg", "cover.png", "cover.jpeg"]:
-                    p = os.path.join(input_dir, name)
-                    if os.path.exists(p):
-                        base_poster_path = p
-                        break
-
-            if not base_poster_path:
-                cand = os.path.abspath("./novel/Tensura_cover.jpg")
-                base_poster_path = cand if os.path.exists(cand) else os.path.abspath("./novel/Tensura_Vol12_cover.jpg")
-
-        if not base_poster_path:
-            candidate_names = []
-            if series_title:
-                clean_title = re.sub(r"[^\w\s-]", "", series_title).strip()
-                candidate_names.extend([
-                    f"{series_title}_cover.jpg",
-                    f"{series_title}_cover.png",
-                    f"{series_title}_cover.jpeg",
-                    f"{clean_title}_cover.jpg",
-                    f"{clean_title}_cover.png",
-                    f"{series_title}.jpg",
-                    f"{series_title}.png",
-                ])
-            candidate_names.extend(["cover.jpg", "cover.png", "poster.jpg", "poster.png", "cover.jpeg", "poster.jpeg"])
-
-            dirs_to_check = [os.path.abspath("./novel")]
-            if input_dir:
-                dirs_to_check.append(input_dir)
-            dirs_to_check.append(os.getcwd())
-
-            for d in dirs_to_check:
-                for name in candidate_names:
-                    path = os.path.join(d, name)
-                    if os.path.exists(path):
-                        base_poster_path = path
-                        break
-                if base_poster_path:
-                    break
-
-        if not base_poster_path and input_dir and os.path.exists(input_dir):
-            try:
-                for fname in os.listdir(input_dir):
-                    if fname.lower().endswith((".jpg", ".jpeg", ".png")) and not fname.startswith("._"):
-                        if "_cover.jpg" not in fname and "preview_cover" not in fname:
-                            base_poster_path = os.path.join(input_dir, fname)
-                            break
-            except Exception:
-                pass
-
-        if not base_poster_path:
-            print(f"[i] Attempting GDrive/online cover fetch for: {series_title}...")
-            try:
-                from novel_info_manager import ensure_novel_assets
-                assets = ensure_novel_assets(series_title, target_dir=os.path.abspath("./novel"))
-                base_poster_path = assets.get("cover")
-            except Exception as e:
-                print(f"[!] Note: Remote GDrive asset fetch failed: {e}")
-            if not base_poster_path:
-                base_poster_path = download_novel_poster(series_title, cache_dir)
-
-        canvas_w, canvas_h = 1280, 720
-        img = Image.new("RGB", (canvas_w, canvas_h), (0, 0, 0))
-        draw = ImageDraw.Draw(img)
-
-        def get_font(name, size):
-            script_dir = os.path.dirname(os.path.abspath(__file__))
-            paths = [
-                os.path.join(script_dir, "fonts", f"{name}.ttf"),
-                os.path.join(script_dir, "fonts", f"{name}.otf"),
-                os.path.join(".", "fonts", f"{name}.ttf"),
-                os.path.join(".", "fonts", f"{name}.otf"),
-                f"/usr/share/fonts/truetype/dejavu/{name}.ttf",
-                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-                os.path.join(script_dir, "fonts", "DejaVuSans.ttf"),
-                os.path.join(".", "fonts", "DejaVuSans.ttf"),
-            ]
-            for p in paths:
-                if os.path.exists(p):
-                    try:
-                        return ImageFont.truetype(p, size)
-                    except Exception:
-                        pass
-            return ImageFont.load_default()
-
-        font_number = get_font("DejaVuSerif", 140)
-
-        if base_poster_path and os.path.exists(base_poster_path):
-            poster = Image.open(base_poster_path).convert("RGB")
-            pw, ph = poster.size
-
-            thumb_bg_path = None
-            bg_candidates = [
-                os.path.join(cache_dir, f"{series_title}_thumb_bg.png") if series_title else None,
-                os.path.join(cache_dir, f"{series_title}_thumb_bg.jpg") if series_title else None,
-                f"./novel/{series_title}_thumb_bg.png" if series_title else None,
-                f"./novel/{series_title}_thumb_bg.jpg" if series_title else None,
-                os.path.join(input_dir, f"{series_title}_thumb_bg.png") if (input_dir and series_title) else None,
-                os.path.join(input_dir, f"{series_title}_thumb_bg.jpg") if (input_dir and series_title) else None,
-                os.path.join(cache_dir, "thumb_bg.png"),
-                os.path.join(cache_dir, "thumb_bg.jpg"),
-            ]
-            if series_title and "reverend" in series_title.lower():
-                bg_candidates.extend(["./novel/thumb_bg.png", "./novel/thumb_bg.jpg"])
-
-            for cand in bg_candidates:
-                if cand and os.path.exists(cand):
-                    thumb_bg_path = cand
-                    break
-
-            if not thumb_bg_path and series_title:
-                try:
-                    from novel_info_manager import ensure_novel_assets
-                    assets = ensure_novel_assets(series_title, target_dir=os.path.abspath("./novel"))
-                    if assets.get("thumb_bg") and os.path.exists(assets["thumb_bg"]):
-                        thumb_bg_path = assets["thumb_bg"]
-                except Exception:
-                    pass
-
-            script_dir = os.path.dirname(os.path.abspath(__file__))
-            skynight_candidates = [
-                os.path.join(script_dir, "Skynight.otf"),
-                "./Skynight.otf",
-                os.path.join(script_dir, "fonts", "DejaVuSans-Bold.ttf"),
-                "./fonts/DejaVuSans-Bold.ttf",
-                "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-            ]
-            font_skynight_path = next((p for p in skynight_candidates if os.path.exists(p)), "./Skynight.otf")
-
-            def pick_font_path(candidates):
-                script_dir = os.path.dirname(os.path.abspath(__file__))
-                for name in candidates:
-                    for p in [
-                        os.path.join(script_dir, "fonts", name),
-                        os.path.join(".", "fonts", name),
-                        os.path.join(script_dir, name),
-                        os.path.join(".", name),
-                        f"/usr/share/fonts/truetype/dejavu/{name}",
-                    ]:
-                        if os.path.exists(p):
-                            return p
-                return None
-
-            font_display_path = pick_font_path([
-                "CinzelDecorative-Bold.ttf", "Cinzel.ttf", "DejaVuSerif-Bold.ttf", "DejaVuSans-Bold.ttf",
-            ])
-            font_serif_path = pick_font_path([
-                "Cinzel.ttf", "Marcellus-Regular.ttf", "DejaVuSerif-Bold.ttf", "DejaVuSans-Bold.ttf",
-            ])
-            font_sub_path = pick_font_path([
-                "Marcellus-Regular.ttf", "Cinzel.ttf", "DejaVuSans-Bold.ttf", "DejaVuSans.ttf",
-            ])
-            font_fallback_path = pick_font_path([
-                "DejaVuSans-Bold.ttf", "DejaVuSans.ttf",
-            ])
-
-            def load_ttf(path, size):
-                if path:
-                    try:
-                        return ImageFont.truetype(path, size)
-                    except Exception:
-                        pass
-                return ImageFont.load_default()
-
-            if thumb_bg_path:
-                custom_bg = Image.open(thumb_bg_path).convert("RGB")
-                bg = custom_bg.resize((canvas_w, canvas_h), Image.Resampling.LANCZOS)
-                overlay = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
-                o_draw = ImageDraw.Draw(overlay)
-                # Keep left hero artwork & embedded series logo (x < 680) untouched;
-                # build a clean dark frosted panel gradient strictly on the right side.
-                for x in range(590, canvas_w):
-                    factor = min(1.0, (x - 590) / 185.0)
-                    alpha = int(218 * (factor ** 1.35))
-                    o_draw.line([(x, 0), (x, canvas_h)], fill=(7, 9, 15, alpha))
-                badge_mask = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
-                bm_draw = ImageDraw.Draw(badge_mask)
-                bm_draw.ellipse([(720, 60), (1250, 660)], fill=(5, 7, 13, 145))
-                badge_mask = badge_mask.filter(ImageFilter.GaussianBlur(45))
-                overlay = Image.alpha_composite(overlay, badge_mask)
-                img = Image.alpha_composite(bg.convert("RGBA"), overlay).convert("RGB")
-                draw = ImageDraw.Draw(img)
-                badge_start_x = 740
-                badge_end_x = canvas_w - 45
-                badge_center_x = (badge_start_x + badge_end_x) // 2
-            else:
-                bg = poster.resize((canvas_w, canvas_h), Image.Resampling.LANCZOS)
-                bg = bg.filter(ImageFilter.GaussianBlur(radius=25))
-                dark_overlay = Image.new("RGBA", (canvas_w, canvas_h), (12, 13, 19, 195))
-                bg.paste(dark_overlay, (0, 0), dark_overlay)
-                img = bg
-                draw = ImageDraw.Draw(img)
-
-                new_h = 656
-                new_w = int(pw * (new_h / ph))
-                fg_poster = poster.resize((new_w, new_h), Image.Resampling.LANCZOS)
-                fg_x, fg_y = 42, 32
-                shadow = Image.new("RGBA", (new_w + 28, new_h + 28), (0, 0, 0, 190)).filter(ImageFilter.GaussianBlur(12))
-                img.paste(shadow, (fg_x - 10, fg_y - 4), shadow)
-                img.paste(fg_poster, (fg_x, fg_y))
-                draw.rectangle([(fg_x, fg_y), (fg_x + new_w, fg_y + new_h)], outline=(212, 175, 55), width=3)
-                badge_start_x = fg_x + new_w + 48
-                badge_end_x = canvas_w - 45
-                badge_center_x = (badge_start_x + badge_end_x) // 2
-
-            panel_w = badge_end_x - badge_start_x
-            gold_main = (222, 186, 88)
-            gold_dim = (176, 144, 66)
-
-            if is_tensura and vol_num:
-                badge_header = "VOLUME"
-                badge_main_number = str(vol_num)
-                title_block_text = "THAT TIME I GOT REINCARNATED AS A SLIME"
-                if part_num and total_parts:
-                    badge_tag = f"PART {part_num} OF {total_parts}  •  AUDIOBOOK"
-                elif part_num:
-                    badge_tag = f"PART {part_num}  •  AUDIOBOOK"
-                else:
-                    badge_tag = "UNABRIDGED AUDIOBOOK"
-            else:
-                badge_header = "CHAPTER"
-                badge_main_number = str(chapter_number)
-                title_block_text = (series_title or "Audiobook").strip().upper()
-                ep_sub = extract_episode_subtitle(chapter_title)
-                if part_num and total_parts:
-                    badge_tag = f"PART {part_num} OF {total_parts}  •  AUDIOBOOK"
-                elif part_num:
-                    badge_tag = f"PART {part_num}  •  AUDIOBOOK"
-                elif ep_sub:
-                    badge_tag = ep_sub.upper()
-                else:
-                    badge_tag = "UNABRIDGED AUDIOBOOK"
-
-            def _measure_w(txt, fnt):
-                if not txt:
-                    return 0
-                bb = draw.textbbox((0, 0), txt, font=fnt)
-                return max(0, bb[2] - bb[0])
-
-            def _draw_centered_glyphs(cy, txt, fnt, fallback_fnt, fill, shadow_offset=0):
-                # Compute exact total width across glyph fallbacks so centering is pixel-accurate
-                glyphs = []
-                total_w = 0
-                for ch in str(txt):
-                    used = fnt
-                    if not ch.isspace() and fallback_fnt:
-                        try:
-                            if fnt.getmask(ch).size[1] == 0 and fallback_fnt.getmask(ch).size[1] > 0:
-                                used = fallback_fnt
-                        except Exception:
-                            pass
-                    bb = draw.textbbox((0, 0), ch, font=used)
-                    cw = max(0, bb[2] - bb[0])
-                    if cw == 0 and ch.isspace():
-                        cw = max(8, getattr(used, "size", 24) // 3)
-                    glyphs.append((ch, used, cw))
-                    total_w += cw
-
-                cx = badge_center_x - (total_w // 2)
-                if shadow_offset:
-                    sx = cx + shadow_offset
-                    for ch, used, cw in glyphs:
-                        draw.text((sx, cy + shadow_offset), ch, font=used, fill=(0, 0, 0))
-                        sx += cw
-                for ch, used, cw in glyphs:
-                    draw.text((cx, cy), ch, font=used, fill=fill)
-                    cx += cw
-
-            # 1. Eyebrow Header with subtle editorial flanking hairlines
-            font_header = load_ttf(font_serif_path, 34)
-            hdr_w = _measure_w(badge_header, font_header)
-            hdr_h = draw.textbbox((0, 0), badge_header, font=font_header)[3]
-            hdr_y = 92
-            hdr_mid_y = hdr_y + (hdr_h // 2) + 4
-            wing = min(56, max(18, (panel_w - hdr_w - 36) // 2))
-            if wing >= 16:
-                hx1 = badge_center_x - (hdr_w // 2) - 16
-                hx2 = badge_center_x + (hdr_w // 2) + 16
-                draw.line([(hx1 - wing, hdr_mid_y), (hx1, hdr_mid_y)], fill=gold_dim, width=2)
-                draw.line([(hx2, hdr_mid_y), (hx2 + wing, hdr_mid_y)], fill=gold_dim, width=2)
-            _draw_centered_glyphs(hdr_y, badge_header, font_header, load_ttf(font_fallback_path, 34), gold_main, shadow_offset=2)
-
-            # 2. Hero Chapter / Volume Number
-            num_str = str(badge_main_number)
-            max_num_w = panel_w - 24
-            num_font_size = 188 if len(num_str) <= 3 else (152 if len(num_str) <= 6 else 116)
-            font_num = load_ttf(font_display_path, num_font_size)
-            while _measure_w(num_str, font_num) > max_num_w and num_font_size > 46:
-                num_font_size -= 4
-                font_num = load_ttf(font_display_path, num_font_size)
-            num_bb = draw.textbbox((0, 0), num_str, font=font_num)
-            num_w = num_bb[2] - num_bb[0]
-            num_h = num_bb[3] - num_bb[1]
-            num_y = max(148, 250 - (num_h // 2))
-            _draw_centered_glyphs(
-                num_y,
-                num_str,
-                font_num,
-                load_ttf(font_fallback_path, num_font_size),
-                (248, 249, 252),
-                shadow_offset=4,
-            )
-
-            # 3. Ornamental Gold Rule + Diamond Centerpiece
-            rule_y = max(368, num_y + num_h + 34)
-            rule_half = max(110, min(max(num_w // 2 + 48, 160), (panel_w // 2) - 24))
-            draw.line([(badge_center_x - rule_half, rule_y), (badge_center_x - 10, rule_y)], fill=gold_main, width=2)
-            draw.line([(badge_center_x + 10, rule_y), (badge_center_x + rule_half, rule_y)], fill=gold_main, width=2)
-            draw.polygon([
-                (badge_center_x, rule_y - 5),
-                (badge_center_x + 5, rule_y),
-                (badge_center_x, rule_y + 5),
-                (badge_center_x - 5, rule_y),
-            ], fill=gold_main)
-
-            # 4. Word-Wrapped Multi-Line Series Title (never cropped onto artwork logo)
-            title_lines = [title_block_text]
-            chosen_title_size = 34
-            title_font = load_ttf(font_serif_path, chosen_title_size)
-            max_title_w = panel_w - 16
-            for sz in [36, 32, 29, 26, 23, 20]:
-                candidate_font = load_ttf(font_serif_path, sz)
-                wrapped, fits = wrap_text_lines(
-                    title_block_text,
-                    lambda t, f=candidate_font: _measure_w(t, f),
-                    max_title_w,
-                    max_lines=3,
-                )
-                title_lines = wrapped
-                chosen_title_size = sz
-                title_font = candidate_font
-                if fits:
-                    break
-
-            title_fallback = load_ttf(font_fallback_path, chosen_title_size)
-            line_h = int(chosen_title_size * 1.32)
-            cur_y = rule_y + 28
-            for line in title_lines:
-                _draw_centered_glyphs(cur_y, line, title_font, title_fallback, (240, 243, 249), shadow_offset=2)
-                cur_y += line_h
-
-            # 5. Clean Bottom Subtitle / Part Kicker
-            if badge_tag:
-                chosen_tag_size = 21
-                tag_lines = [badge_tag]
-                tag_font = load_ttf(font_sub_path, chosen_tag_size)
-                for sz in [21, 19, 17, 15]:
-                    tf = load_ttf(font_sub_path, sz)
-                    wrapped_t, fits_t = wrap_text_lines(
-                        badge_tag,
-                        lambda t, f=tf: _measure_w(t, f),
-                        max_title_w,
-                        max_lines=2,
-                    )
-                    tag_lines = wrapped_t
-                    chosen_tag_size = sz
-                    tag_font = tf
-                    if fits_t:
-                        break
-                tag_fallback = load_ttf(font_fallback_path, chosen_tag_size)
-                tag_y = min(canvas_h - 54 - (len(tag_lines) - 1) * int(chosen_tag_size * 1.28), cur_y + 16)
-                for tline in tag_lines:
-                    _draw_centered_glyphs(tag_y, tline, tag_font, tag_fallback, (176, 186, 204), shadow_offset=1)
-                    tag_y += int(chosen_tag_size * 1.28)
-
-            img.save(output_jpg_path, "JPEG", quality=95)
-            return True
-
-        # Text-based fallback cover
-        for y in range(canvas_h):
-            r = int(28 - (22 * y / canvas_h))
-            g = int(22 - (16 * y / canvas_h))
-            b = int(48 - (32 * y / canvas_h))
-            draw.line([(0, y), (canvas_w, y)], fill=(r, g, b))
-
-        gold_color = (222, 186, 88)
-        draw.rectangle([(24, 24), (canvas_w - 24, canvas_h - 24)], outline=gold_color, width=3)
-        draw.rectangle([(34, 34), (canvas_w - 34, canvas_h - 34)], outline=(120, 100, 52), width=1)
-        script_dir = os.path.dirname(os.path.abspath(__file__))
-        serif_fb = next(
-            (p for p in [os.path.join(script_dir, "fonts", "Cinzel.ttf"), "./fonts/Cinzel.ttf"] if os.path.exists(p)),
-            None,
-        )
-        font_title = ImageFont.truetype(serif_fb, 42) if serif_fb else get_font("DejaVuSans-Bold", 42)
-        font_sub = get_font("DejaVuSans", 26)
-
-        def _draw_center(text, y_pos, font, color):
-            bbox = draw.textbbox((0, 0), text, font=font)
-            x_pos = (canvas_w - (bbox[2] - bbox[0])) // 2
-            draw.text((x_pos, y_pos), text, font=font, fill=color)
-
-        fb_lines, _ = wrap_text_lines(
-            (series_title or "AUDIOBOOK").upper(),
-            lambda t: draw.textbbox((0, 0), t, font=font_title)[2],
-            canvas_w - 160,
-            max_lines=2,
-        )
-        cy_fb = 140
-        for ln in fb_lines:
-            _draw_center(ln, cy_fb, font_title, (245, 247, 252))
-            cy_fb += 54
-        _draw_center(f"CHAPTER {chapter_number}", 320, font_number, gold_color)
-        ep_lines, _ = wrap_text_lines(
-            chapter_title or "",
-            lambda t: draw.textbbox((0, 0), t, font=font_sub)[2],
-            canvas_w - 180,
-            max_lines=2,
-        )
-        cy_ep = 485
-        for ln in ep_lines:
-            _draw_center(ln, cy_ep, font_sub, (205, 210, 220))
-            cy_ep += 36
-        _draw_center(f"Written by {author}", 615, get_font("DejaVuSans", 20), (150, 158, 174))
-
-        img.save(output_jpg_path, "JPEG", quality=95)
-        return True
-    except Exception as e:
-        print(f"Warning: Failed to generate cover image: {e}")
-        return False
+    """Generates a 1280x720 stylized audiobook cover image using the novel's custom font."""
+    return generate_chapter_thumbnail(
+        series_title=series_title,
+        chapter_title=chapter_title,
+        chapter_number=chapter_number,
+        author=author,
+        output_path=output_jpg_path,
+        cache_dir=cache_dir,
+        input_dir=input_dir,
+        part_num=part_num,
+        total_parts=total_parts,
+    )
 
 
 def split_into_sentences(text: str) -> list:
@@ -955,9 +471,10 @@ def split_into_sentences(text: str) -> list:
 def build_chunks_with_metadata(
     paragraphs: list,
     paragraphs_display: list = None,
-    max_words: int = 120,
+    max_words: int = 420,
     expressions: bool = True,
-    expression_intensity: str = "balanced",
+    expression_intensity: str = "subtle",
+    min_words: int = 0,
 ) -> list:
     """
     Builds ordered TTS chunk records preserving structural metadata:
@@ -1094,10 +611,34 @@ def build_chunks_with_metadata(
                 _flush(scene_break_after=True)
 
     _flush()
+
+    # Merge short trailing narrative chunks into preceding continuous narrative block so speech flows naturally
+    min_words = max(0, int(min_words or 0))
+    if min_words > 0 and len(chunks) > 1:
+        merged_chunks = [chunks[0]]
+        for ch in chunks[1:]:
+            prev = merged_chunks[-1]
+            ch_wc = len(ch["spoken"].split())
+            prev_wc = len(prev["spoken"].split())
+            if (
+                ch_wc < min_words
+                and not prev["is_title"]
+                and not ch["is_title"]
+                and not prev["scene_break_after"]
+                and (prev_wc + ch_wc) <= int(max_words * 1.35)
+            ):
+                prev["spoken"] = prev["spoken"] + "\n\n" + ch["spoken"]
+                prev["display"] = prev["display"] + "\n\n" + ch["display"]
+                prev["sentences_display"].extend(ch["sentences_display"])
+                prev["scene_break_after"] = ch["scene_break_after"]
+            else:
+                merged_chunks.append(ch)
+        chunks = merged_chunks
+
     return chunks
 
 
-def chunk_text(paragraphs, paragraphs_display=None, max_words=120, expressions=False, expression_intensity="balanced"):
+def chunk_text(paragraphs, paragraphs_display=None, max_words=420, expressions=False, expression_intensity="subtle", min_words=0):
     """
     Backward-compatible chunking wrapper returning `(chunks_spoken, chunks_display)`.
     """
@@ -1107,6 +648,7 @@ def chunk_text(paragraphs, paragraphs_display=None, max_words=120, expressions=F
         max_words=max_words,
         expressions=expressions,
         expression_intensity=expression_intensity,
+        min_words=min_words,
     )
     return [r["spoken"] for r in records], [r["display"] for r in records]
 
@@ -1311,16 +853,17 @@ def call_tts_api(
     reference_id,
     model="s2.1-pro-free",
     speed=1.0,
-    latency="balanced",
+    latency="normal",
     format="wav",
     bitrate=None,
-    temperature=0.7,
-    top_p=0.7,
-    chunk_length=250,
+    temperature=0.55,
+    top_p=0.65,
+    chunk_length=300,
+    condition_on_previous_chunks=True,
     max_retries=5,
 ):
     """
-    Invokes Fish Audio /v1/tts with S2.1 prosody & sampling parameters,
+    Invokes Fish Audio /v1/tts with S2.1 long-form continuity prosody & sampling parameters,
     audio integrity verification, automatic payload fallback, and exponential backoff.
     """
     url = "https://api.fish.audio/v1/tts"
@@ -1340,7 +883,8 @@ def call_tts_api(
         "temperature": temperature,
         "top_p": top_p,
         "chunk_length": chunk_length,
-        "prosody": {"speed": speed, "volume": 0},
+        "condition_on_previous_chunks": condition_on_previous_chunks,
+        "prosody": {"speed": speed, "volume": 0, "normalize_loudness": True},
     }
 
     if format == "opus" and bitrate is not None:
@@ -1355,7 +899,7 @@ def call_tts_api(
     delay = 2.0
     for attempt in range(1, max_retries + 1):
         try:
-            response = requests.post(url, headers=headers, json=payload, timeout=90)
+            response = requests.post(url, headers=headers, json=payload, timeout=(15, 180))
             if response.status_code == 200:
                 valid, reason, _ = validate_audio_bytes(response.content, format, word_count=word_count)
                 if valid:
@@ -1424,14 +968,15 @@ def main():
     parser.add_argument("-v", "--voice-id", default=cfg.get("voice_id", "fb4f1d2e535b4cfd89bb9e0d169f4e9f"), help="Fish Audio Reference Voice ID.")
     parser.add_argument("-m", "--model", default=cfg.get("model", "s2.1-pro-free"), help="Fish Audio TTS Model.")
     parser.add_argument("-s", "--speed", type=float, default=float(cfg.get("speed", 1.0)), help="Speech speed multiplier.")
-    parser.add_argument("-l", "--latency", default=cfg.get("latency", "balanced"), choices=["normal", "balanced", "low"], help="Latency selection.")
-    parser.add_argument("-w", "--max-words", type=int, default=int(cfg.get("max_words_per_chunk", 120)), help="Maximum words per TTS request chunk.")
+    parser.add_argument("-l", "--latency", default=cfg.get("latency", "normal"), choices=["normal", "balanced", "low"], help="Latency selection.")
+    parser.add_argument("-w", "--max-words", type=int, default=int(cfg.get("max_words_per_chunk", 420)), help="Maximum words per TTS request chunk.")
+    parser.add_argument("--min-words", type=int, default=int(cfg.get("min_words_per_chunk", 85)), help="Minimum words before merging short trailing paragraphs.")
     parser.add_argument("-e", "--expressions", action="store_true", default=bool(cfg.get("expressions", True)), help="Enable Fish Audio S2.1 inline [emotion] expression tags.")
     parser.add_argument("--no-expressions", action="store_false", dest="expressions", help="Disable inline emotional expression tags.")
-    parser.add_argument("--expression-intensity", default=cfg.get("expression_intensity", "balanced"), choices=["off", "subtle", "balanced"], help="Emotion tagging density.")
-    parser.add_argument("--temperature", type=float, default=float(cfg.get("temperature", 0.7)), help="Fish Audio sampling temperature.")
-    parser.add_argument("--top-p", type=float, default=float(cfg.get("top_p", 0.7)), help="Fish Audio nucleus sampling top_p.")
-    parser.add_argument("--chunk-length", type=int, default=int(cfg.get("chunk_length", 250)), help="Fish Audio internal chunk_length.")
+    parser.add_argument("--expression-intensity", default=cfg.get("expression_intensity", "subtle"), choices=["off", "subtle", "balanced"], help="Emotion tagging density.")
+    parser.add_argument("--temperature", type=float, default=float(cfg.get("temperature", 0.55)), help="Fish Audio sampling temperature.")
+    parser.add_argument("--top-p", type=float, default=float(cfg.get("top_p", 0.65)), help="Fish Audio nucleus sampling top_p.")
+    parser.add_argument("--chunk-length", type=int, default=int(cfg.get("chunk_length", 300)), help="Fish Audio internal chunk_length.")
     parser.add_argument("--master", action="store_true", dest="master_audio", default=bool(cfg.get("master_audio", True)), help="Synthesize WAV chunks + master dynamics/EBU R128 loudness + single-pass encode.")
     parser.add_argument("--no-master", action="store_false", dest="master_audio", help="Skip WAV mastering and merge direct TTS chunks.")
     parser.add_argument("--target-lufs", type=float, default=float(cfg.get("target_lufs", -16.0)), help="EBU R128 integrated loudness target (LUFS).")
@@ -1537,6 +1082,7 @@ def main():
         max_words=args.max_words,
         expressions=args.expressions,
         expression_intensity=args.expression_intensity,
+        min_words=args.min_words,
     )
     chunks = [r["spoken"] for r in chunk_records]
     total_words = sum(len(c.split()) for c in chunks)
@@ -1614,6 +1160,7 @@ def main():
             temperature=args.temperature,
             top_p=args.top_p,
             chunk_length=args.chunk_length,
+            condition_on_previous_chunks=bool(cfg.get("condition_on_previous_chunks", True)),
         )
 
         with open(chunk_path, "wb") as f:
@@ -1671,7 +1218,10 @@ def main():
 
     print(f"\n{Color.BOLD}▶ Mastering & assembling chapter audio...{Color.END}")
     input_dir = temp_dir_obj.name if temp_dir_obj else (os.path.dirname(os.path.abspath(args.input)) if args.input else None)
-    cover_out_path = os.path.join(output_dir, f"{output_basename}_cover.jpg")
+    cover_ext = str(cfg.get("cover_format", "webp")).lower().lstrip(".")
+    if cover_ext not in ("webp", "jpg", "jpeg", "png"):
+        cover_ext = "webp"
+    cover_out_path = os.path.join(output_dir, f"{output_basename}_cover.{cover_ext}")
     cover_generated = generate_cover_image(
         series_title=meta_series,
         chapter_title=meta_title,
@@ -1712,8 +1262,10 @@ def main():
             target_lra=float(cfg.get("target_lra", 11.0)),
             sample_rate=sample_rate,
             title_pause_sec=float(cfg.get("title_pause_sec", 0.65)),
-            paragraph_pause_sec=float(cfg.get("paragraph_pause_sec", 0.35)),
-            scene_pause_sec=float(cfg.get("scene_pause_sec", 0.95)),
+            paragraph_pause_sec=float(cfg.get("paragraph_pause_sec", 0.14)),
+            scene_pause_sec=float(cfg.get("scene_pause_sec", 0.90)),
+            chunk_crossfade_ms=float(cfg.get("chunk_crossfade_ms", 28.0)),
+            normalize_chunk_rms=bool(cfg.get("normalize_chunk_rms", True)),
             ambient_audio=args.ambient,
             ambient_volume=args.ambient_volume,
             metadata=base_meta,
