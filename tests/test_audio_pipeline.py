@@ -698,6 +698,34 @@ class TestOptimizationReconstructionAndSync(unittest.TestCase):
         self.assertEqual(res["job"]["status"], "completed")
         self.assertEqual(mock_req.call_count, 4)
 
+    def test_upload_series_covers_to_hf_updates_indexes(self):
+        import hf_uploader as hfu
+
+        mock_api = MagicMock()
+        with tempfile.TemporaryDirectory() as tmp:
+            cov = os.path.join(tmp, "cover.webp")
+            pos = os.path.join(tmp, "poster.webp")
+            with open(cov, "wb") as f:
+                f.write(b"RIFF\x00\x00\x00\x00WEBPVP8 ")
+            with open(pos, "wb") as f:
+                f.write(b"RIFF\x00\x00\x00\x00WEBPVP8 ")
+
+            with patch.object(hfu, "HfApi", return_value=mock_api), \
+                 patch.object(hfu, "_update_remote_indexes") as mock_upd:
+                res = hfu.upload_series_covers_to_hf(
+                    series_title="Lord of the Mysteries",
+                    cover_path=cov,
+                    poster_path=pos,
+                    token="hf_test_token",
+                    repo_id="ausable14/DB",
+                )
+
+        self.assertEqual(set(res.keys()), {"series_cover", "series_poster"})
+        self.assertEqual(mock_api.upload_file.call_count, 2)
+        mock_upd.assert_called_once()
+        updated_records = mock_upd.call_args[0][5]
+        self.assertEqual(len(updated_records), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

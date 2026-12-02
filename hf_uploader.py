@@ -782,7 +782,7 @@ def upload_series_covers_to_hf(
         new_records.append(rec)
         print(f"[✓] [HF] [{role.upper()}] '{target_name}' -> {remote_path} ({file_mb:.2f} MB)", flush=True)
 
-    if new_records and not defer_index:
+    if new_records:
         _update_remote_indexes(api, repo_id, repo_type, token, folder, new_records)
 
     return uploaded
