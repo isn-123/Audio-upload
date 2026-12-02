@@ -92,12 +92,56 @@ def trigger_and_wait_sync(
         time.sleep(poll_interval_sec)
 
 
+def sync_novels_individually(
+    site_url: str = DEFAULT_SITE_URL,
+    api_key: str = None,
+    novel_ids: list[str] = None,
+    operations: list[str] = None,
+    async_mode: bool = True,
+    poll_interval_sec: float = 3.0,
+    timeout_sec: float = 600.0,
+) -> list[dict]:
+    """
+    Synchronizes each novel in its own isolated /api/ext/sync job so Cloudflare
+    Workers ctx.waitUntil limits are never exceeded on large multi-novel libraries.
+    """
+    targets = [n for n in (novel_ids or []) if str(n).strip()]
+    if not targets:
+        return [
+            trigger_and_wait_sync(
+                site_url=site_url,
+                api_key=api_key,
+                novel_ids=None,
+                operations=operations,
+                async_mode=async_mode,
+                poll_interval_sec=poll_interval_sec,
+                timeout_sec=timeout_sec,
+            )
+        ]
+
+    results = []
+    for nid in targets:
+        print(f"\n[Sync] Running isolated sync job for novel '{nid}'...", flush=True)
+        res = trigger_and_wait_sync(
+            site_url=site_url,
+            api_key=api_key,
+            novel_ids=[nid],
+            operations=operations,
+            async_mode=async_mode,
+            poll_interval_sec=poll_interval_sec,
+            timeout_sec=timeout_sec,
+        )
+        results.append(res)
+    return results
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Trigger NovelsStream sync and poll until finished.")
     parser.add_argument("--site-url", default=os.getenv("NOVELS_STREAM_URL", DEFAULT_SITE_URL))
     parser.add_argument("--novels", nargs="*", default=["shadow-slave", "lord-of-the-mysteries"])
     parser.add_argument("--operations", nargs="*", default=DEFAULT_OPERATIONS)
     parser.add_argument("--sync", action="store_true", help="Run synchronous sync (async=false).")
+    parser.add_argument("--per-novel", action="store_true", help="Dispatch one sync job per novel ID.")
     parser.add_argument("--list-only", action="store_true")
     parser.add_argument("--timeout", type=float, default=600.0)
     args = parser.parse_args()
@@ -112,12 +156,22 @@ if __name__ == "__main__":
         print(json.dumps(novels, indent=2))
         sys.exit(0)
 
-    final_res = trigger_and_wait_sync(
-        site_url=args.site_url,
-        api_key=key,
-        novel_ids=args.novels or None,
-        operations=args.operations,
-        async_mode=not args.sync,
-        timeout_sec=args.timeout,
-    )
+    if args.per_novel:
+        final_res = sync_novels_individually(
+            site_url=args.site_url,
+            api_key=key,
+            novel_ids=args.novels or None,
+            operations=args.operations,
+            async_mode=not args.sync,
+            timeout_sec=args.timeout,
+        )
+    else:
+        final_res = trigger_and_wait_sync(
+            site_url=args.site_url,
+            api_key=key,
+            novel_ids=args.novels or None,
+            operations=args.operations,
+            async_mode=not args.sync,
+            timeout_sec=args.timeout,
+        )
     print(json.dumps(final_res, indent=2))

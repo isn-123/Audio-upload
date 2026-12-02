@@ -75,7 +75,8 @@ jobs:
         run: |
           python3 -u trigger_novels_stream_sync.py \
             --novels reverend-insanity shadow-slave the-authors-pov the-nameless-extra-i-proofread-this-world \
-            --operations covers novel_metadata audiobook_metadata
+            --operations covers novel_metadata audiobook_metadata \
+            --per-novel
           python3 - <<'EOF'
           import json
           from optimize_hf_images import verify_website_images

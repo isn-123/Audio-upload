@@ -145,7 +145,8 @@ jobs:
         run: |
           python3 -u trigger_novels_stream_sync.py \
             --novels shadow-slave lord-of-the-mysteries \
-            --operations new_chapter_detect audiobook_metadata audiobook_resources chapter_content covers novel_metadata
+            --operations new_chapter_detect audiobook_metadata covers \
+            --per-novel
 
       - name: Publish Combined Audit Summary Artifact
         uses: actions/upload-artifact@v4

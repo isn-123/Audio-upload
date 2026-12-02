@@ -698,6 +698,14 @@ class TestOptimizationReconstructionAndSync(unittest.TestCase):
         self.assertEqual(res["job"]["status"], "completed")
         self.assertEqual(mock_req.call_count, 4)
 
+        with patch.object(sync_cli, "trigger_and_wait_sync", side_effect=lambda **kw: {"ok": True, "novelIds": kw["novel_ids"], "job": {"status": "completed"}}) as mock_single:
+            per_res = sync_cli.sync_novels_individually(
+                api_key="test-key",
+                novel_ids=["shadow-slave", "lord-of-the-mysteries"],
+            )
+        self.assertEqual(len(per_res), 2)
+        self.assertEqual(mock_single.call_count, 2)
+
     def test_upload_series_covers_to_hf_updates_indexes(self):
         import hf_uploader as hfu
 
