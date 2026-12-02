@@ -1433,13 +1433,16 @@ def merge_collected_records(records_dir: str, repo_id: str = "ausable14/DB", tar
         recs = by_novel.get(n_name, [])
         if recs:
             _update_remote_indexes(api, repo_id, "dataset", token, n_name, recs)
-        # Ensure series cover & poster exist in HF index as well
-        generate_series_assets_bundle(
-            series_title=n_name,
-            out_dir=os.path.join(tempfile.gettempdir(), "final_series_covers"),
-            upload_to_hf_repo=repo_id,
-            hf_token=token,
-        )
+        # Ensure series cover & poster exist in HF index without overwriting valid live .dat IDs
+        existing = fetch_hf_db_records(novel_name=n_name, repo_id=repo_id, token=token)
+        existing_roles = {r.get("role") for r in existing if isinstance(r, dict)}
+        if not {"series_cover", "series_poster"}.issubset(existing_roles):
+            generate_series_assets_bundle(
+                series_title=n_name,
+                out_dir=os.path.join(tempfile.gettempdir(), "final_series_covers"),
+                upload_to_hf_repo=repo_id,
+                hf_token=token,
+            )
         summary[n_name] = len(recs)
     return summary
 

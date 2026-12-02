@@ -1181,6 +1181,28 @@ class TestOptimizationReconstructionAndSync(unittest.TestCase):
 
             self.assertTrue(any(c[:3] == ["kaggle", "kernels", "output"] for c in calls))
 
+    def test_merge_collected_records_preserves_existing_series_cover_ids(self):
+        import json as _json
+        import tempfile as _tmp
+        import reconstruct_audiobooks as ra
+
+        with _tmp.TemporaryDirectory() as tmp:
+            rec_path = os.path.join(tmp, "records_ss-19-34.json")
+            with open(rec_path, "w", encoding="utf-8") as f:
+                _json.dump({"novel": "Shadow Slave", "records": [{"id": "abc", "role": "chapter_audio"}]}, f)
+
+            fake_hf = types.ModuleType("huggingface_hub")
+            fake_hf.HfApi = lambda token=None: object()
+            with patch.dict(os.environ, {"HF_TOKEN": "hf_dummy"}), \
+                 patch.dict(sys.modules, {"huggingface_hub": fake_hf}), \
+                 patch.object(ra, "_update_remote_indexes") as mock_upd, \
+                 patch.object(ra, "fetch_hf_db_records", return_value=[{"role": "series_cover"}, {"role": "series_poster"}]), \
+                 patch.object(ra, "generate_series_assets_bundle") as mock_cov:
+                out = ra.merge_collected_records(tmp, target_novel="Shadow Slave")
+            self.assertEqual(out, {"Shadow Slave": 1})
+            mock_upd.assert_called_once()
+            mock_cov.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
