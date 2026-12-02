@@ -1025,6 +1025,60 @@ class TestOptimizationReconstructionAndSync(unittest.TestCase):
         self.assertEqual(len(runs), 1)
         self.assertEqual(runs[0][0], "THE NAMELESS EXTRA")
 
+    def test_refresh_hf_reuses_existing_cover_ids_and_defaults_no_delete(self):
+        import inspect
+        import cover_generator as cg
+
+        sig = inspect.signature(cg.refresh_hf_series_assets_and_thumbnails)
+        self.assertIs(sig.parameters["delete_superseded"].default, False)
+
+        # Simulate existing DB entries with fixed IDs
+        import tempfile, json
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "db.json")
+            existing_db = [
+                {"id": "deadbeef11112222", "role": "series_poster", "original_name": "poster.webp", "path": "Test Novel/deadbeef11112222.dat"},
+                {"id": "cafe333344445555", "role": "series_cover", "original_name": "cover.webp", "path": "Test Novel/cafe333344445555.dat"},
+                {"id": "babe666677778888", "role": "cover", "original_name": "Test Novel - Chapter 1_cover.webp", "path": "Test Novel/babe666677778888.dat"},
+            ]
+            with open(db_path, "w", encoding="utf-8") as f:
+                json.dump(existing_db, f)
+
+            committed = []
+            def _fake_commit(api, repo_id, repo_type, ops, msg):
+                committed.append(ops)
+                return types.SimpleNamespace(oid="mockoid")
+
+            def _fake_img(path_out):
+                Image.new("RGB", (64, 64), (10, 20, 30)).save(path_out, format="WEBP")
+                return True
+
+            fake_hf = types.ModuleType("huggingface_hub")
+            fake_hf.HfApi = lambda token=None: object()
+            fake_hf.hf_hub_download = lambda **kw: db_path
+            fake_hf.CommitOperationAdd = lambda path_in_repo, path_or_fileobj: types.SimpleNamespace(
+                path_in_repo=path_in_repo, path_or_fileobj=path_or_fileobj
+            )
+            fake_hf.CommitOperationDelete = lambda path_in_repo: types.SimpleNamespace(
+                path_in_repo=path_in_repo
+            )
+
+            with patch.dict("os.environ", {"HF_TOKEN": "hf_dummy"}), \
+                 patch.dict(sys.modules, {"huggingface_hub": fake_hf}), \
+                 patch("hf_uploader._hf_commit_operations", side_effect=_fake_commit), \
+                 patch.object(cg, "generate_series_cover", side_effect=lambda t, p: _fake_img(p)), \
+                 patch.object(cg, "generate_series_poster", side_effect=lambda t, p: _fake_img(p)), \
+                 patch.object(cg, "generate_chapter_thumbnail", side_effect=lambda **kw: _fake_img(kw["output_path"])):
+                res = cg.refresh_hf_series_assets_and_thumbnails("Test Novel", token="hf_dummy", out_dir=tmp)
+
+            self.assertEqual(res["deleted_superseded"], 0)
+            self.assertEqual(res["refreshed_thumbnails"], 1)
+            paths = {op.path_in_repo for op in committed[0]}
+            self.assertIn("Test Novel/deadbeef11112222.dat", paths)
+            self.assertIn("Test Novel/cafe333344445555.dat", paths)
+            self.assertIn("Test Novel/babe666677778888.dat", paths)
+
 
 if __name__ == "__main__":
     unittest.main()

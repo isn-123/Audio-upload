@@ -929,11 +929,13 @@ def refresh_hf_series_assets_and_thumbnails(
     token: str = None,
     out_dir: str = "./output_covers",
     refresh_chapter_thumbs: bool = True,
-    delete_superseded: bool = True,
+    delete_superseded: bool = False,
 ) -> dict:
     """
     Regenerates series cover.webp, poster.webp, and all existing chapter thumbnails
     in `<series_title>/db.json`, uploading & updating indexes in ONE atomic HF commit.
+    Reuses existing `<id>.dat` paths in-place so live NovelsStream `/m/...` links
+    remain valid across updates.
     """
     import json
     import urllib.parse
@@ -976,10 +978,20 @@ def refresh_hf_series_assets_and_thumbnails(
     temp_files = []
     old_paths_candidate_delete = set()
 
-    def _queue_image(local_path: str, role: str, target_name: str, extra: dict = None) -> dict:
+    def _queue_image(
+        local_path: str,
+        role: str,
+        target_name: str,
+        existing_id: str = None,
+        extra: dict = None,
+    ) -> dict:
         with Image.open(local_path) as im:
             im.verify()
-        fid, disg_name = generate_disguised_name(local_path)
+        if existing_id:
+            fid = str(existing_id).strip()
+            disg_name = f"{fid}.dat"
+        else:
+            fid, disg_name = generate_disguised_name(local_path)
         remote_path = f"{folder}/{disg_name}"
         file_mb = round(os.path.getsize(local_path) / (1024 * 1024), 3)
         ops.append(CommitOperationAdd(path_in_repo=remote_path, path_or_fileobj=local_path))
@@ -1000,17 +1012,22 @@ def refresh_hf_series_assets_and_thumbnails(
             rec.update(extra)
         return rec
 
+    existing_role_ids = {}
+    for old in db_records:
+        if isinstance(old, dict) and old.get("role") in ("series_cover", "series_poster") and old.get("id"):
+            existing_role_ids.setdefault(old["role"], old["id"])
+
     # 2. Series cover.webp & poster.webp
     cov_p = os.path.join(work_dir, "cover.webp")
     pos_p = os.path.join(work_dir, "poster.webp")
     series_recs = []
     if generate_series_cover(series_title, cov_p):
-        series_recs.append(_queue_image(cov_p, "series_cover", "cover.webp"))
+        series_recs.append(_queue_image(cov_p, "series_cover", "cover.webp", existing_id=existing_role_ids.get("series_cover")))
     if generate_series_poster(series_title, pos_p):
-        series_recs.append(_queue_image(pos_p, "series_poster", "poster.webp"))
+        series_recs.append(_queue_image(pos_p, "series_poster", "poster.webp", existing_id=existing_role_ids.get("series_poster")))
 
     for sr in series_recs:
-        for idx, old in enumerate(list(db_records)):
+        for old in list(db_records):
             if old.get("role") == sr["role"]:
                 if old.get("path") and old["path"] != sr["path"]:
                     old_paths_candidate_delete.add(old["path"])
@@ -1036,7 +1053,12 @@ def refresh_hf_series_assets_and_thumbnails(
                 total_parts=meta["total_parts"],
             )
             if ok and os.path.exists(out_thumb):
-                new_rec = _queue_image(out_thumb, "cover", meta["target_name"])
+                new_rec = _queue_image(
+                    out_thumb,
+                    "cover",
+                    meta["target_name"],
+                    existing_id=rec.get("id"),
+                )
                 if rec.get("path") and rec["path"] != new_rec["path"]:
                     old_paths_candidate_delete.add(rec["path"])
                 db_records[idx] = new_rec
@@ -1105,6 +1127,7 @@ if __name__ == "__main__":
     parser.add_argument("--out-dir", default="./output_covers")
     parser.add_argument("--upload-hf", action="store_true", help="Upload generated series cover.webp & poster.webp to HF.")
     parser.add_argument("--refresh-thumbnails", action="store_true", help="Also regenerate and replace all existing chapter thumbnails on HF in 1 atomic commit per novel.")
+    parser.add_argument("--delete-superseded", action="store_true", help="Explicitly delete old replaced blobs during refresh (off by default).")
     parser.add_argument("--repo", default=os.getenv("HF_REPO", "ausable14/DB"))
     args = parser.parse_args()
 
@@ -1112,7 +1135,14 @@ if __name__ == "__main__":
     results = []
     for n in args.novels:
         if args.refresh_thumbnails:
-            r = refresh_hf_series_assets_and_thumbnails(n, repo_id=args.repo, token=tok, out_dir=args.out_dir, refresh_chapter_thumbs=True)
+            r = refresh_hf_series_assets_and_thumbnails(
+                n,
+                repo_id=args.repo,
+                token=tok,
+                out_dir=args.out_dir,
+                refresh_chapter_thumbs=True,
+                delete_superseded=args.delete_superseded,
+            )
         else:
             r = generate_series_assets_bundle(n, out_dir=args.out_dir, upload_to_hf_repo=(args.repo if args.upload_hf else None), hf_token=tok)
         results.append(r)
