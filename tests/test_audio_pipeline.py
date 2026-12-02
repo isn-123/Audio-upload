@@ -734,6 +734,60 @@ class TestOptimizationReconstructionAndSync(unittest.TestCase):
         updated_records = mock_upd.call_args[0][5]
         self.assertEqual(len(updated_records), 2)
 
+    def test_transcribe_audio_cached_predecodes_with_ffmpeg_bypassing_pyav(self):
+        import types
+        import reconstruct_audiobooks as ra
+
+        captured = {}
+
+        class FakeSeg:
+            start = 0.0
+            end = 1.5
+            text = "Crimson moon rose above Backlund."
+
+        class FakeWhisperModel:
+            def __init__(self, *args, **kwargs):
+                captured["init_kwargs"] = kwargs
+
+            def transcribe(self, inp, **kwargs):
+                captured["input"] = inp
+                return [FakeSeg()], {}
+
+        class _FakeFloatArr:
+            def __truediv__(self, s):
+                return ["fake_pcm_array"]
+
+        class _FakeIntArr:
+            def astype(self, dt):
+                return _FakeFloatArr()
+
+        fake_fw = types.SimpleNamespace(WhisperModel=FakeWhisperModel)
+        fake_np = types.SimpleNamespace(
+            int16="int16",
+            float32="float32",
+            fromfile=lambda path, dtype=None: _FakeIntArr(),
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            audio_p = os.path.join(tmp, "sample.mp3")
+            cache_p = os.path.join(tmp, "sample.whisper.json")
+            with open(audio_p, "wb") as f:
+                f.write(b"fake")
+
+            def fake_subproc(cmd, **kw):
+                pcm_out = cmd[-1]
+                with open(pcm_out, "wb") as pf:
+                    pf.write(b"\x01\x00\x02\x00")
+                return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            with patch.dict(sys.modules, {"faster_whisper": fake_fw, "numpy": fake_np}), \
+                 patch.object(ra.subprocess, "run", side_effect=fake_subproc):
+                segs = ra.transcribe_audio_cached(audio_p, cache_p, model_size="tiny.en")
+
+            self.assertEqual(len(segs), 1)
+            self.assertEqual(captured["input"], ["fake_pcm_array"])
+            self.assertTrue(os.path.exists(cache_p))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -600,9 +600,32 @@ def transcribe_audio_cached(audio_path: str, cache_json_path: str, model_size: s
         except Exception:
             pass
         print(f"  [Whisper] Transcribing '{os.path.basename(audio_path)}' with faster-whisper ({model_size}, {device})...", flush=True)
-        model = WhisperModel(model_size, device=device, compute_type=compute_type)
+        model = WhisperModel(model_size, device=device, compute_type=compute_type, cpu_threads=os.cpu_count() or 4)
+        whisper_input = audio_path
+        tmp_pcm = cache_json_path + ".16k.s16le"
+        try:
+            import numpy as np
+            dec_cmd = [
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                "-i", audio_path, "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", tmp_pcm,
+            ]
+            dec_res = subprocess.run(dec_cmd, capture_output=True, text=True)
+            if dec_res.returncode == 0 and os.path.exists(tmp_pcm) and os.path.getsize(tmp_pcm) > 0:
+                pcm_i16 = np.fromfile(tmp_pcm, dtype=np.int16)
+                whisper_input = pcm_i16.astype(np.float32) / 32768.0
+                del pcm_i16
+        except Exception as dec_exc:
+            print(f"  [!] ffmpeg 16kHz PCM pre-decode fallback ({dec_exc}); passing source path directly.", flush=True)
+            whisper_input = audio_path
+        finally:
+            if os.path.exists(tmp_pcm):
+                try:
+                    os.remove(tmp_pcm)
+                except Exception:
+                    pass
+
         segs, _ = model.transcribe(
-            audio_path,
+            whisper_input,
             beam_size=1,
             vad_filter=True,
             condition_on_previous_text=False,

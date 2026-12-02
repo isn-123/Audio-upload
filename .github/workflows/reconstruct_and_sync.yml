@@ -84,7 +84,7 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core libwebp-dev
           pip install -r requirements.txt
-          pip install faster-whisper
+          pip install --upgrade "faster-whisper>=1.0.3" "av>=12.0.0" numpy
 
       - name: Run Audiobook Reconstruction & Alignment Audit (${{ matrix.slice.slug }})
         env:
