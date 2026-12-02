@@ -920,6 +920,111 @@ class TestOptimizationReconstructionAndSync(unittest.TestCase):
                 self.assertTrue(os.path.exists(audit_out))
                 self.assertTrue(os.path.exists(os.path.join(tmp, "audit.md")))
 
+    def test_hf_backoff_and_batched_bundle_commit(self):
+        import hf_uploader as hfu
+
+        calls = {"n": 0}
+
+        def flaky():
+            calls["n"] += 1
+            if calls["n"] < 3:
+                raise RuntimeError("429 Too Many Requests")
+            return "ok"
+
+        with patch("hf_uploader.time.sleep", return_value=None):
+            res = hfu._hf_call_with_backoff(flaky, max_retries=4, base_delay=0.01, label="test")
+        self.assertEqual(res, "ok")
+        self.assertEqual(calls["n"], 3)
+
+        mock_api = MagicMock()
+        with tempfile.TemporaryDirectory() as tmp:
+            aud = os.path.join(tmp, "a.opus")
+            cov = os.path.join(tmp, "a_cover.webp")
+            srt = os.path.join(tmp, "a_subtitles.srt")
+            for p in (aud, cov, srt):
+                with open(p, "wb") as f:
+                    f.write(b"RIFF\x00\x00\x00\x00WEBPVP8 ")
+            fake_op = lambda path_in_repo, path_or_fileobj: types.SimpleNamespace(
+                path_in_repo=path_in_repo, path_or_fileobj=path_or_fileobj
+            )
+            with patch.object(hfu, "HfApi", return_value=mock_api), \
+                 patch.object(hfu, "CommitOperationAdd", side_effect=fake_op), \
+                 patch.object(hfu, "_update_remote_indexes") as mock_upd:
+                out = hfu.upload_bundle_to_hf(
+                    audio_path=aud,
+                    cover_path=cov,
+                    srt_path=srt,
+                    path_in_repo="Lord of the Mysteries",
+                    series_title="Lord of the Mysteries",
+                    chapter_range="1-23",
+                    repo_id="ausable14/DB",
+                    token="hf_test_token",
+                    defer_index=True,
+                )
+        # All bundle files committed atomically in ONE create_commit rather than N upload_file calls
+        mock_api.create_commit.assert_called_once()
+        mock_api.upload_file.assert_not_called()
+        mock_upd.assert_not_called()
+        self.assertEqual(len(out["all"]), 3)
+
+    def test_lotm_alignment_ignores_stray_outlier_window_matches(self):
+        import reconstruct_audiobooks as ra
+
+        c1 = " ".join(f"klein tingen grey fog nighthawk crimson{i}" for i in range(45))
+        c23 = " ".join(f"old neil divination potion pathway beyonder{i}" for i in range(45))
+        # Distant chapter 97 shares one short noisy token overlap
+        c97 = " ".join(f"backlund duke palace feast conspiracy{i}" for i in range(45))
+        chapters = {
+            1: {"number": 1, "title": "Chapter 1: Crimson", "sentences_display": [c1], "tokens": ra._norm_tokens(c1)},
+            23: {"number": 23, "title": "Chapter 23: Beyonder", "sentences_display": [c23], "tokens": ra._norm_tokens(c23)},
+            97: {"number": 97, "title": "Chapter 97: Feast", "sentences_display": [c97], "tokens": ra._norm_tokens(c97)},
+        }
+        idx = ra.build_chapter_ngram_index(chapters, n=4)
+        outlier_words = " ".join(f"backlund duke palace feast conspiracy{i}" for i in range(6)) + " unrelated filler noise words"
+        w_segs = [
+            {"start": 0.0, "end": 180.0, "text": c1},
+            {"start": 185.0, "end": 360.0, "text": c23},
+            {"start": 361.0, "end": 376.0, "text": outlier_words},
+        ]
+        audit = ra.align_and_audit_segments(
+            whisper_segments=w_segs,
+            chapters=chapters,
+            ngram_index=idx,
+            hint_range=(1, 23),
+            total_duration=380.0,
+        )
+        run_chs = [r["chapter"] for r in audit["chapter_runs"]]
+        self.assertNotIn(97, run_chs)
+        self.assertEqual(max(run_chs), 23)
+
+    def test_cover_typography_runs_and_thumb_metadata_parser(self):
+        import cover_generator as cg
+
+        meta1 = cg._parse_chapter_thumb_metadata(
+            "Shadow Slave",
+            "Shadow Slave - Chapter 3236_ Toto Were Not in the Shadow Realm Anymore_cover.webp",
+            [],
+        )
+        self.assertEqual(meta1["chapter_number"], "3236")
+        self.assertEqual(meta1["chapter_title"], "Chapter 3236: Toto Were Not in the Shadow Realm Anymore")
+        self.assertEqual(meta1["target_name"], "Shadow Slave - Chapter 3236_ Toto Were Not in the Shadow Realm Anymore_cover.webp")
+
+        meta2 = cg._parse_chapter_thumb_metadata("Reverend Insanity", "Reverend Insanity - Chapters 2316-2334_Part2_cover.webp", [])
+        self.assertEqual(meta2["chapter_number"], "2316-2334")
+        self.assertEqual(meta2["part_num"], 2)
+
+        class FakeFont:
+            def __init__(self, bad=()):
+                self.bad = set(bad)
+            def getmask(self, ch):
+                sz = (0, 0) if ch in self.bad else (10, 12)
+                return types.SimpleNamespace(size=sz)
+
+        # Full ASCII phrase remains ONE contiguous run to preserve OpenType kerning
+        runs = cg._split_font_runs("THE NAMELESS EXTRA", FakeFont(), FakeFont())
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(runs[0][0], "THE NAMELESS EXTRA")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -11,6 +11,7 @@ a responsive web frontend (index.html).
 import hashlib
 import json
 import os
+import random
 import re
 import time
 import urllib.parse
@@ -18,10 +19,73 @@ import zipfile
 from datetime import datetime, timezone
 
 try:
-    from huggingface_hub import HfApi, hf_hub_download
+    from huggingface_hub import CommitOperationAdd, CommitOperationDelete, HfApi, hf_hub_download
 except ImportError:
+    CommitOperationAdd = None
+    CommitOperationDelete = None
     HfApi = None
     hf_hub_download = None
+
+
+def _hf_call_with_backoff(fn, *args, max_retries: int = 6, base_delay: float = 4.0, label: str = "HF API", **kwargs):
+    """Executes an HF Hub API call with exponential backoff & jitter on HTTP 429 / 5xx rate limits."""
+    last_err = None
+    for attempt in range(max_retries):
+        try:
+            return fn(*args, **kwargs)
+        except Exception as err:
+            last_err = err
+            msg = str(err)
+            resp = getattr(err, "response", None)
+            status = getattr(resp, "status_code", None)
+            is_retryable = (
+                status in (429, 500, 502, 503, 504)
+                or "429" in msg
+                or "Too Many Requests" in msg
+                or "rate limit" in msg.lower()
+                or "timed out" in msg.lower()
+            )
+            if not is_retryable or attempt >= max_retries - 1:
+                raise
+            retry_after = None
+            try:
+                if resp and getattr(resp, "headers", None):
+                    ra = resp.headers.get("Retry-After")
+                    if ra:
+                        retry_after = float(ra)
+            except Exception:
+                retry_after = None
+            wait_sec = retry_after if (retry_after and retry_after > 0) else min(90.0, base_delay * (2 ** attempt))
+            wait_sec += random.uniform(0.6, 2.8)
+            print(f"[!] [{label}] Transient/429 error ({status or 'rate-limit'}); waiting {wait_sec:.1f}s (retry {attempt + 1}/{max_retries - 1})...", flush=True)
+            time.sleep(wait_sec)
+    raise last_err
+
+
+def _hf_commit_operations(api, repo_id: str, repo_type: str, ops: list, commit_message: str):
+    """Commits multiple file add/delete operations atomically into ONE HF commit with rate-limit backoff."""
+    if not ops:
+        return None
+    if hasattr(api, "create_commit") and CommitOperationAdd is not None:
+        return _hf_call_with_backoff(
+            api.create_commit,
+            repo_id=repo_id,
+            repo_type=repo_type,
+            operations=ops,
+            commit_message=commit_message,
+            label="HF create_commit",
+        )
+    for op in ops:
+        if hasattr(op, "path_or_fileobj"):
+            _hf_call_with_backoff(
+                api.upload_file,
+                path_or_fileobj=op.path_or_fileobj,
+                path_in_repo=op.path_in_repo,
+                repo_id=repo_id,
+                repo_type=repo_type,
+                label=f"HF upload {os.path.basename(op.path_in_repo)}",
+            )
+    return None
 
 
 HTML_FRONTEND_TEMPLATE = """<!DOCTYPE html>
@@ -223,13 +287,15 @@ def _parse_chapter_bounds(chapter_range: str) -> tuple:
 
 
 def _update_remote_indexes(api, repo_id: str, repo_type: str, token: str, folder: str, new_records: list):
-    """Updates remote db.json, manifest.json, and index.html once for a batch of records."""
+    """Updates remote db.json, manifest.json, and index.html atomically in ONE commit."""
     db_filename = f"{folder}/db.json" if folder else "db.json"
     html_filename = f"{folder}/index.html" if folder else "index.html"
 
     db_records = []
     try:
-        downloaded_path = hf_hub_download(repo_id=repo_id, filename=db_filename, repo_type=repo_type, token=token)
+        downloaded_path = _hf_call_with_backoff(
+            hf_hub_download, repo_id=repo_id, filename=db_filename, repo_type=repo_type, token=token, label="HF dl db.json"
+        )
         with open(downloaded_path, "r", encoding="utf-8") as f:
             db_records = json.load(f)
         if not isinstance(db_records, list):
@@ -238,53 +304,72 @@ def _update_remote_indexes(api, repo_id: str, repo_type: str, token: str, folder
         db_records = []
 
     for nrec in new_records:
-        existing_idx = next((i for i, r in enumerate(db_records) if r.get("id") == nrec["id"]), None)
+        existing_idx = next(
+            (
+                i
+                for i, r in enumerate(db_records)
+                if r.get("id") == nrec["id"]
+                or (nrec.get("role") in ("series_cover", "series_poster") and r.get("role") == nrec.get("role"))
+                or (nrec.get("original_name") and r.get("original_name") == nrec.get("original_name") and r.get("role") == nrec.get("role"))
+            ),
+            None,
+        )
         if existing_idx is not None:
             db_records[existing_idx] = nrec
         else:
             db_records.insert(0, nrec)
 
-    tmp_db_path = f"tmp_hf_db_{os.getpid()}_{int(time.time())}.json"
+    ts = int(time.time())
+    pid = os.getpid()
+    tmp_db_path = f"tmp_hf_db_{pid}_{ts}.json"
+    tmp_m_path = f"tmp_manifest_{pid}_{ts}.json"
+    tmp_html_path = f"tmp_index_{pid}_{ts}.html"
     try:
         with open(tmp_db_path, "w", encoding="utf-8") as f:
             json.dump(db_records, f, indent=2, ensure_ascii=False)
-        api.upload_file(path_or_fileobj=tmp_db_path, path_in_repo=db_filename, repo_id=repo_id, repo_type=repo_type)
-        print(f"[✓] [HF] Updated '{db_filename}' with {len(new_records)} record(s).", flush=True)
-    finally:
-        if os.path.exists(tmp_db_path):
-            os.remove(tmp_db_path)
 
-    if folder:
-        tmp_m_path = f"tmp_manifest_{os.getpid()}_{int(time.time())}.json"
-        try:
-            manifest_records = []
-            try:
-                m_path = hf_hub_download(repo_id=repo_id, filename="manifest.json", repo_type=repo_type, token=token)
-                with open(m_path, "r", encoding="utf-8") as mf:
-                    manifest_records = json.load(mf).get("novels", [])
-            except Exception:
-                manifest_records = []
-            if folder not in manifest_records:
-                manifest_records.append(folder)
-            with open(tmp_m_path, "w", encoding="utf-8") as mf:
-                json.dump({"novels": manifest_records, "updated_at": _utc_iso()}, mf, indent=2)
-            api.upload_file(path_or_fileobj=tmp_m_path, path_in_repo="manifest.json", repo_id=repo_id, repo_type=repo_type)
-        except Exception as me:
-            print(f"[!] [HF] Warning updating manifest.json: {me}", flush=True)
-        finally:
-            if os.path.exists(tmp_m_path):
-                os.remove(tmp_m_path)
-
-    tmp_html_path = f"tmp_index_{os.getpid()}_{int(time.time())}.html"
-    try:
         with open(tmp_html_path, "w", encoding="utf-8") as f:
             f.write(HTML_FRONTEND_TEMPLATE)
-        api.upload_file(path_or_fileobj=tmp_html_path, path_in_repo=html_filename, repo_id=repo_id, repo_type=repo_type)
-    except Exception as e:
-        print(f"[!] [HF] Warning updating index.html: {e}", flush=True)
+
+        manifest_ready = False
+        if folder:
+            try:
+                manifest_records = []
+                try:
+                    m_path = _hf_call_with_backoff(
+                        hf_hub_download, repo_id=repo_id, filename="manifest.json", repo_type=repo_type, token=token, label="HF dl manifest.json"
+                    )
+                    with open(m_path, "r", encoding="utf-8") as mf:
+                        manifest_records = json.load(mf).get("novels", [])
+                except Exception:
+                    manifest_records = []
+                if folder not in manifest_records:
+                    manifest_records.append(folder)
+                with open(tmp_m_path, "w", encoding="utf-8") as mf:
+                    json.dump({"novels": manifest_records, "updated_at": _utc_iso()}, mf, indent=2)
+                manifest_ready = True
+            except Exception as me:
+                print(f"[!] [HF] Warning preparing manifest.json: {me}", flush=True)
+
+        if CommitOperationAdd is not None and callable(getattr(api, "create_commit", None)):
+            ops = [
+                CommitOperationAdd(path_in_repo=db_filename, path_or_fileobj=tmp_db_path),
+                CommitOperationAdd(path_in_repo=html_filename, path_or_fileobj=tmp_html_path),
+            ]
+            if manifest_ready:
+                ops.append(CommitOperationAdd(path_in_repo="manifest.json", path_or_fileobj=tmp_m_path))
+            _hf_commit_operations(api, repo_id, repo_type, ops, f"Update HF index for {folder or 'root'} ({len(new_records)} record(s))")
+            print(f"[✓] [HF] Updated '{db_filename}' + indexes atomically ({len(new_records)} record(s)).", flush=True)
+        else:
+            _hf_call_with_backoff(api.upload_file, path_or_fileobj=tmp_db_path, path_in_repo=db_filename, repo_id=repo_id, repo_type=repo_type, label="HF db.json")
+            if manifest_ready:
+                _hf_call_with_backoff(api.upload_file, path_or_fileobj=tmp_m_path, path_in_repo="manifest.json", repo_id=repo_id, repo_type=repo_type, label="HF manifest.json")
+            _hf_call_with_backoff(api.upload_file, path_or_fileobj=tmp_html_path, path_in_repo=html_filename, repo_id=repo_id, repo_type=repo_type, label="HF index.html")
+            print(f"[✓] [HF] Updated '{db_filename}' with {len(new_records)} record(s).", flush=True)
     finally:
-        if os.path.exists(tmp_html_path):
-            os.remove(tmp_html_path)
+        for p in (tmp_db_path, tmp_m_path, tmp_html_path):
+            if os.path.exists(p):
+                os.remove(p)
 
 
 def upload_to_hf(
@@ -315,7 +400,7 @@ def upload_to_hf(
 
     api = HfApi(token=token)
     start_time = time.time()
-    api.upload_file(path_or_fileobj=filepath, path_in_repo=remote_path, repo_id=repo_id, repo_type=repo_type)
+    _hf_call_with_backoff(api.upload_file, path_or_fileobj=filepath, path_in_repo=remote_path, repo_id=repo_id, repo_type=repo_type, label=f"HF {original_filename}")
     elapsed = time.time() - start_time
     file_mb = round(os.path.getsize(filepath) / (1024 * 1024), 2)
     print(f"[✓] [HF] Uploaded '{original_filename}' ({file_mb:.2f} MB in {elapsed:.1f}s)", flush=True)
@@ -686,17 +771,23 @@ def upload_bundle_to_hf(
 
     records_by_role = {}
     new_records = []
+    commit_ops = []
 
+    st_all = time.time()
     for role, fpath in items:
         orig_name = os.path.basename(fpath)
         fid, disg_name = generate_disguised_name(fpath)
         remote_path = f"{folder}/{disg_name}" if folder else disg_name
         file_mb = round(os.path.getsize(fpath) / (1024 * 1024), 2)
 
-        st = time.time()
-        api.upload_file(path_or_fileobj=fpath, path_in_repo=remote_path, repo_id=repo_id, repo_type=repo_type)
-        elapsed = time.time() - st
-        print(f"[✓] [HF] [{role.upper()}] '{orig_name}' ({file_mb:.2f} MB in {elapsed:.1f}s)", flush=True)
+        if CommitOperationAdd is not None and callable(getattr(api, "create_commit", None)):
+            commit_ops.append(CommitOperationAdd(path_in_repo=remote_path, path_or_fileobj=fpath))
+            print(f"  • Queued [{role.upper()}] '{orig_name}' ({file_mb:.2f} MB) -> {remote_path}", flush=True)
+        else:
+            st = time.time()
+            _hf_call_with_backoff(api.upload_file, path_or_fileobj=fpath, path_in_repo=remote_path, repo_id=repo_id, repo_type=repo_type, label=f"HF {role}")
+            elapsed = time.time() - st
+            print(f"[✓] [HF] [{role.upper()}] '{orig_name}' ({file_mb:.2f} MB in {elapsed:.1f}s)", flush=True)
 
         rec = {
             "id": fid,
@@ -720,6 +811,16 @@ def upload_bundle_to_hf(
             })
         records_by_role[role] = rec
         new_records.append(rec)
+
+    if commit_ops:
+        _hf_commit_operations(
+            api,
+            repo_id,
+            repo_type,
+            commit_ops,
+            f"Upload {series_title or 'Audiobook'} {chapter_range or ''} ({len(commit_ops)} files)".strip(),
+        )
+        print(f"[✓] [HF] Committed {len(commit_ops)} bundle files in 1 atomic commit ({time.time() - st_all:.1f}s)", flush=True)
 
     if new_records and not defer_index:
         _update_remote_indexes(api, repo_id, repo_type, token, folder, new_records)
@@ -764,7 +865,7 @@ def upload_series_covers_to_hf(
         fid, disg_name = generate_disguised_name(fpath)
         remote_path = f"{folder}/{disg_name}" if folder else disg_name
         file_mb = round(os.path.getsize(fpath) / (1024 * 1024), 2)
-        api.upload_file(path_or_fileobj=fpath, path_in_repo=remote_path, repo_id=repo_id, repo_type=repo_type)
+        _hf_call_with_backoff(api.upload_file, path_or_fileobj=fpath, path_in_repo=remote_path, repo_id=repo_id, repo_type=repo_type, label=f"HF {role}")
         rec = {
             "id": fid,
             "role": role,

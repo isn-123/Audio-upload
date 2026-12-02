@@ -60,13 +60,13 @@ jobs:
           fi
           python3 -u optimize_hf_images.py $ARGS --verify-website
 
-      - name: Generate & Upload Series Covers & Posters (Custom Novel Fonts)
+      - name: Generate & Upload Series Covers, Posters & Thumbnails (Custom Novel Fonts)
         if: ${{ github.event.inputs.upload_series_covers != 'false' }}
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_REPO: ausable14/DB
         run: |
-          python3 -u cover_generator.py --upload-hf --out-dir ./output_covers
+          python3 -u cover_generator.py --refresh-thumbnails --out-dir ./output_covers
 
       - name: Trigger NovelsStream Sync & Verify Website
         if: ${{ github.event.inputs.trigger_sync != 'false' }}
@@ -74,7 +74,7 @@ jobs:
           NOVELS_STREAM_API_KEY: ${{ secrets.NOVELS_STREAM_API_KEY }}
         run: |
           python3 -u trigger_novels_stream_sync.py \
-            --novels reverend-insanity shadow-slave the-authors-pov the-nameless-extra-i-proofread-this-world \
+            --novels reverend-insanity shadow-slave the-authors-pov the-nameless-extra-i-proofread-this-world lord-of-the-mysteries \
             --operations covers novel_metadata audiobook_metadata \
             --per-novel
           python3 - <<'EOF'

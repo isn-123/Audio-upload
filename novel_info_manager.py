@@ -26,8 +26,8 @@ KNOWN_NOVEL_METADATA = {
     "lordofthemysteries": {
         "series": "Lord of the Mysteries",
         "author": "Cuttlefish That Loves Diving",
-        "genre": "Steampunk • Eldritch Mystery • Progression",
-        "status": "Completed • 1432 Chapters",
+        "genre": "Dark Fantasy • Mystery • Steampunk",
+        "status": "Completed • 1,432 Chapters",
     },
     "reverendinsanity": {
         "series": "Reverend Insanity",

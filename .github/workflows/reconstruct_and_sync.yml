@@ -50,15 +50,23 @@ jobs:
           parts_override = "${{ github.event.inputs.parts || '' }}".strip()
           slices = []
           novels = ["Shadow Slave", "Lord of the Mysteries"] if novel == "both" else [novel]
-          for n in novels:
-              if parts_override:
+          if parts_override:
+              for n in novels:
                   slices.append({"novel": n, "parts": parts_override, "slug": f"{n.lower().replace(' ', '-')}-{parts_override}"})
-              elif n == "Shadow Slave":
-                  for p in ["19-20", "21-22", "23-24", "25-26", "27-28", "29-30", "31-32", "33-34", "35-36", "37-38", "39-40", "41-42", "43-44", "45-46", "47-48", "49-49"]:
-                      slices.append({"novel": n, "parts": p, "slug": f"ss-{p}"})
-              else:
-                  for p in ["1-2", "3-4", "5-6", "7-8", "9-10", "11-12", "13-14", "15-16", "17-18", "19-20", "21-22", "23-24", "25-26", "27-28", "29-30", "31-33"]:
-                      slices.append({"novel": n, "parts": p, "slug": f"lotm-{p}"})
+          elif novel == "Shadow Slave":
+              for p in ["19-26", "27-34", "35-42", "43-50"]:
+                  slices.append({"novel": "Shadow Slave", "parts": p, "slug": f"ss-{p}"})
+          elif novel == "Lord of the Mysteries":
+              for p in ["1-9", "10-17", "18-25", "26-33"]:
+                  slices.append({"novel": "Lord of the Mysteries", "parts": p, "slug": f"lotm-{p}"})
+          else:
+              # Strict max 4 total matrix jobs when running both novels
+              slices = [
+                  {"novel": "Shadow Slave", "parts": "19-34", "slug": "ss-19-34"},
+                  {"novel": "Shadow Slave", "parts": "35-50", "slug": "ss-35-50"},
+                  {"novel": "Lord of the Mysteries", "parts": "1-17", "slug": "lotm-1-17"},
+                  {"novel": "Lord of the Mysteries", "parts": "18-33", "slug": "lotm-18-33"},
+              ]
           print("Slices:", slices)
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
               out.write(f"slices={json.dumps(slices)}\n")
@@ -69,7 +77,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      max-parallel: 20
+      max-parallel: 3
       matrix:
         slice: ${{ fromJson(needs.plan-slices.outputs.slices) }}
     steps:
@@ -112,7 +120,7 @@ jobs:
 
   finalize-index-and-sync:
     needs: [plan-slices, reconstruct]
-    if: always() && github.event.inputs.audit_only != 'true'
+    if: success() && github.event.inputs.audit_only != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

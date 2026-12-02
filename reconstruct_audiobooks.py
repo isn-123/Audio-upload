@@ -211,8 +211,8 @@ def find_chapter_candidates(
         # Score by best shingle density + opening match + word coverage against window
         overlap_words = len(win_set.intersection(ch_toks)) / max(1, len(win_set))
         shingle_ratio = hit_count / max(1, len(shingles))
-        in_hint = bool(hint_range and hint_range[0] <= ch_num <= hint_range[1])
-        score = min(1.0, (0.55 * shingle_ratio) + (0.45 * overlap_words) + (0.04 if in_hint else 0.0))
+        in_hint = bool(hint_range and (hint_range[0] - 1) <= ch_num <= (hint_range[1] + 1))
+        score = min(1.0, (0.55 * shingle_ratio) + (0.45 * overlap_words) + (0.08 if in_hint else 0.0))
         results.append({
             "chapter": ch_num,
             "score": round(score, 4),
@@ -433,7 +433,58 @@ def align_and_audit_segments(
     if cur_run:
         chapter_runs.append(cur_run)
 
-    # 3. Detect duplicate replays across chapter_runs
+    # 3. Filter noisy outlier hits before duplicate/range detection so single stray 1-window matches
+    # (e.g. Ch 97 in a 1-23 file) never expand true bounds, while preserving genuine >=45s audio runs.
+    filtered_chapter_runs = []
+    lo_anchor = (hint_range[0] - 4) if hint_range else None
+    hi_anchor = (hint_range[1] + 4) if hint_range else None
+    strong_chapters = [
+        r["chapter"]
+        for r in chapter_runs
+        if (r["end"] - r["start"]) >= 45.0 or (sum(r["scores"]) / max(1, len(r["scores"]))) >= 0.50
+    ]
+    anchor_chs = strong_chapters or [r["chapter"] for r in chapter_runs]
+    med_ch = sorted(anchor_chs)[len(anchor_chs) // 2] if anchor_chs else None
+
+    for idx_r, run in enumerate(chapter_runs):
+        r_dur = max(0.0, run["end"] - run["start"])
+        r_avg = sum(run["scores"]) / max(1, len(run["scores"]))
+        ch = run["chapter"]
+        out_of_hint = bool(lo_anchor is not None and (ch < lo_anchor or ch > hi_anchor))
+        far_from_median = bool(med_ch is not None and abs(ch - med_ch) > max(12, ((hint_range[1] - hint_range[0] + 1) if hint_range else 20)))
+
+        # Short opening recap/overlap (e.g. Ch 23 <40s at start of a 24-73 file) should not shift bounds earlier
+        brief_opening_recap = bool(
+            idx_r == 0
+            and hint_range
+            and ch < hint_range[0]
+            and ch >= hint_range[0] - 2
+            and r_dur < 45.0
+            and len(chapter_runs) > 1
+        )
+        is_stray_outlier = bool(
+            (out_of_hint or far_from_median) and (r_dur < 45.0 or (len(run.get("scores", [])) < 2 and r_avg < 0.70))
+            or (out_of_hint and r_dur < 35.0)
+            or brief_opening_recap
+        )
+        if is_stray_outlier:
+            anomalies.append({
+                "type": "ignored_outlier_window_match",
+                "chapter": ch,
+                "start": round(run["start"], 3),
+                "end": round(run["end"], 3),
+                "duration": round(r_dur, 2),
+                "avg_score": round(r_avg, 3),
+                "action": "ignored_outlier_preserved_audio",
+                "confident": False,
+            })
+            continue
+        filtered_chapter_runs.append(run)
+
+    if filtered_chapter_runs:
+        chapter_runs = filtered_chapter_runs
+
+    # 4. Detect duplicate replays across chapter_runs
     seen_runs_by_ch = defaultdict(list)
     final_runs = []
     for run in chapter_runs:

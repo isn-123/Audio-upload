@@ -22,7 +22,7 @@ def extract_episode_subtitle(chapter_title: str) -> str:
     if not chapter_title:
         return ""
     stripped = re.sub(
-        r"^(?:Vol(?:ume)?\.?\s*\d+\s*[-_:|–—]*\s*)?(?:Chapter|Ch\.?|Episode|Ep\.?|Part|Pt\.?)\s*\d+(?:\s*[-–]\s*\d+)?(?:\.\d+)?(?:\s*[-_:|–—]+\s*)?",
+        r"^(?:Vol(?:ume)?s?\.?\s*\d+\s*[-_:|–—]*\s*)?(?:Chapters?|Ch\.?|Episodes?|Ep\.?|Parts?|Pt\.?)\s*\d+(?:\s*[-–]\s*\d+)?(?:\.\d+)?(?:\s*[-_:|–—]+\s*)?",
         "",
         str(chapter_title).strip(),
         flags=re.IGNORECASE,
@@ -218,33 +218,84 @@ def _load_ttf(ImageFont, path: str | None, size: int):
     return ImageFont.load_default()
 
 
-def _draw_centered_glyphs(draw, center_x: int, cy: int, txt: str, fnt, fallback_fnt, fill, shadow_offset: int = 2, shadow_fill=(0, 0, 0)):
-    glyphs = []
-    total_w = 0
-    for ch in str(txt):
-        used = fnt
-        if not ch.isspace() and fallback_fnt:
-            try:
-                if fnt.getmask(ch).size[1] == 0 and fallback_fnt.getmask(ch).size[1] > 0:
-                    used = fallback_fnt
-            except Exception:
-                pass
-        bb = draw.textbbox((0, 0), ch, font=used)
-        cw = max(0, bb[2] - bb[0])
-        if cw == 0 and ch.isspace():
-            cw = max(8, getattr(used, "size", 24) // 3)
-        glyphs.append((ch, used, cw))
-        total_w += cw
+def _font_has_glyph(font, ch: str) -> bool:
+    if not ch or ch.isspace():
+        return True
+    try:
+        mask = font.getmask(ch)
+        return mask is not None and mask.size[0] > 0 and mask.size[1] > 0
+    except Exception:
+        return False
 
-    cx = center_x - (total_w // 2)
+
+def _split_font_runs(txt: str, primary_fnt, fallback_fnt) -> list[tuple[str, object]]:
+    """
+    Splits `txt` into contiguous font runs so FreeType/Libraqm OpenType kerning
+    and sidebearings stay intact across words instead of drawing per-character.
+    """
+    s = str(txt or "")
+    if not s:
+        return []
+    runs = []
+    cur_text = []
+    cur_font = None
+    for ch in s:
+        chosen = primary_fnt
+        if not ch.isspace() and fallback_fnt and not _font_has_glyph(primary_fnt, ch):
+            if _font_has_glyph(fallback_fnt, ch):
+                chosen = fallback_fnt
+        # Keep whitespace on current run to preserve natural word kerning
+        if ch.isspace() and cur_font is not None:
+            chosen = cur_font
+        if cur_font is None or chosen is cur_font:
+            cur_font = chosen
+            cur_text.append(ch)
+        else:
+            runs.append(("".join(cur_text), cur_font))
+            cur_font = chosen
+            cur_text = [ch]
+    if cur_text and cur_font is not None:
+        runs.append(("".join(cur_text), cur_font))
+    return runs
+
+
+def _text_advance_width(draw, txt: str, fnt, fallback_fnt=None) -> float:
+    """Measures true horizontal advance width (preserving kerning) across font runs."""
+    if not txt:
+        return 0.0
+    total = 0.0
+    for run_str, used in _split_font_runs(txt, fnt, fallback_fnt):
+        try:
+            total += float(used.getlength(run_str))
+        except Exception:
+            bb = draw.textbbox((0, 0), run_str, font=used)
+            total += float(max(0, bb[2] - bb[0]))
+    return total
+
+
+def _draw_centered_glyphs(draw, center_x: int, cy: int, txt: str, fnt, fallback_fnt, fill, shadow_offset: int = 2, shadow_fill=(0, 0, 0)):
+    runs = _split_font_runs(txt, fnt, fallback_fnt)
+    if not runs:
+        return
+    widths = []
+    for run_str, used in runs:
+        try:
+            w = float(used.getlength(run_str))
+        except Exception:
+            bb = draw.textbbox((0, 0), run_str, font=used)
+            w = float(max(0, bb[2] - bb[0]))
+        widths.append(w)
+
+    start_x = center_x - (sum(widths) / 2.0)
     if shadow_offset:
-        sx = cx + shadow_offset
-        for ch, used, cw in glyphs:
-            draw.text((sx, cy + shadow_offset), ch, font=used, fill=shadow_fill)
-            sx += cw
-    for ch, used, cw in glyphs:
-        draw.text((cx, cy), ch, font=used, fill=fill)
-        cx += cw
+        sx = start_x + shadow_offset
+        for (run_str, used), rw in zip(runs, widths):
+            draw.text((int(round(sx)), cy + shadow_offset), run_str, font=used, fill=shadow_fill)
+            sx += rw
+    cx = start_x
+    for (run_str, used), rw in zip(runs, widths):
+        draw.text((int(round(cx)), cy), run_str, font=used, fill=fill)
+        cx += rw
 
 
 def _resolve_base_artwork(series_title: str, input_dir: str | None = None, cache_dir: str | None = None):
@@ -252,7 +303,7 @@ def _resolve_base_artwork(series_title: str, input_dir: str | None = None, cache
     novel_dir = os.path.join(script_dir, "novel")
     assets_covers_dir = os.path.join(script_dir, "assets", "covers")
 
-    # Local candidates first
+    # Local/GDrive-cached candidates (novel_dir first; assets/covers only if GDrive/novel has none)
     cover_cands = []
     bg_cands = []
     if series_title:
@@ -260,23 +311,23 @@ def _resolve_base_artwork(series_title: str, input_dir: str | None = None, cache
         for prefix in dict.fromkeys([series_title, clean_title]):
             if not prefix:
                 continue
-            for ext in ("webp", "jpg", "jpeg", "png"):
-                for base_dir in (novel_dir, os.path.join(".", "novel"), assets_covers_dir, os.path.join(".", "assets", "covers")):
-                    cover_cands.extend([
-                        os.path.join(base_dir, f"{prefix}_cover.{ext}"),
-                        os.path.join(base_dir, f"{prefix}_cover_base.{ext}"),
-                    ])
-                    bg_cands.append(os.path.join(base_dir, f"{prefix}_thumb_bg.{ext}"))
+            for ext in ("png", "webp", "jpg", "jpeg"):
                 if input_dir:
                     cover_cands.append(os.path.join(input_dir, f"{prefix}_cover.{ext}"))
                     bg_cands.append(os.path.join(input_dir, f"{prefix}_thumb_bg.{ext}"))
                 if cache_dir:
                     bg_cands.append(os.path.join(cache_dir, f"{prefix}_thumb_bg.{ext}"))
+                for base_dir in (novel_dir, os.path.join(".", "novel")):
+                    cover_cands.extend([
+                        os.path.join(base_dir, f"{prefix}_cover.{ext}"),
+                        os.path.join(base_dir, f"{prefix}_cover_base.{ext}"),
+                    ])
+                    bg_cands.append(os.path.join(base_dir, f"{prefix}_thumb_bg.{ext}"))
 
     if input_dir and os.path.isdir(input_dir):
-        for n in ("cover.webp", "cover.jpg", "cover.png", "poster.webp", "poster.jpg", "poster.png"):
+        for n in ("cover.png", "cover.webp", "cover.jpg", "poster.webp", "poster.jpg", "poster.png"):
             cover_cands.append(os.path.join(input_dir, n))
-        for n in ("thumb_bg.png", "thumb_bg.jpg", "thumb_bg.webp"):
+        for n in ("thumb_bg.png", "thumb_bg.webp", "thumb_bg.jpg"):
             bg_cands.append(os.path.join(input_dir, n))
 
     if series_title and "reverend" in series_title.lower():
@@ -296,14 +347,30 @@ def _resolve_base_artwork(series_title: str, input_dir: str | None = None, cache
         except Exception:
             pass
 
+    if (not cover_path or not thumb_bg_path) and series_title:
+        clean_title = re.sub(r"[^\w\s-]", "", series_title).strip()
+        for prefix in dict.fromkeys([series_title, clean_title]):
+            for ext in ("webp", "jpg", "jpeg", "png"):
+                for base_dir in (assets_covers_dir, os.path.join(".", "assets", "covers")):
+                    if not cover_path:
+                        for c_p in (os.path.join(base_dir, f"{prefix}_cover.{ext}"), os.path.join(base_dir, f"{prefix}_cover_base.{ext}")):
+                            if os.path.exists(c_p) and os.path.getsize(c_p) > 500:
+                                cover_path = c_p
+                                break
+                    if not thumb_bg_path:
+                        b_p = os.path.join(base_dir, f"{prefix}_thumb_bg.{ext}")
+                        if os.path.exists(b_p) and os.path.getsize(b_p) > 500:
+                            thumb_bg_path = b_p
+
     return cover_path, thumb_bg_path
 
 
 def _resolve_typography_paths(series_title: str) -> tuple[str | None, str | None, str | None, str | None]:
     novel_font = resolve_novel_font_path(series_title)
-    display = novel_font or _pick_font_path(["CinzelDecorative-Bold.ttf", "Cinzel.ttf", "DejaVuSerif-Bold.ttf", "DejaVuSans-Bold.ttf"])
-    serif = novel_font or _pick_font_path(["Cinzel.ttf", "Marcellus-Regular.ttf", "DejaVuSerif-Bold.ttf", "DejaVuSans-Bold.ttf"])
-    sub = _pick_font_path(["Marcellus-Regular.ttf", "Cinzel.ttf", "DejaVuSans-Bold.ttf", "DejaVuSans.ttf"]) or novel_font
+    display = novel_font or _pick_font_path(["Cinzel.ttf", "Marcellus-Regular.ttf", "DejaVuSerif-Bold.ttf", "DejaVuSans-Bold.ttf"])
+    # Keep small UI kickers, subtitles, and metadata in crisp editorial serif/sans fonts
+    serif = _pick_font_path(["Cinzel.ttf", "Marcellus-Regular.ttf", "DejaVuSerif-Bold.ttf", "DejaVuSans-Bold.ttf"]) or novel_font
+    sub = _pick_font_path(["Marcellus-Regular.ttf", "Cinzel.ttf", "DejaVuSans-Bold.ttf", "DejaVuSans.ttf"]) or serif
     fallback = _pick_font_path(["DejaVuSans-Bold.ttf", "DejaVuSans.ttf"])
     return display, serif, sub, fallback
 
@@ -424,15 +491,12 @@ def generate_chapter_thumbnail(
             badge_tag = "UNABRIDGED AUDIOBOOK"
 
         def _measure_w(txt, fnt):
-            if not txt:
-                return 0
-            bb = draw.textbbox((0, 0), txt, font=fnt)
-            return max(0, bb[2] - bb[0])
+            return _text_advance_width(draw, txt, fnt)
 
         # 1. Eyebrow Header with flanking rules
         font_header = _load_ttf(ImageFont, font_serif_path, 34)
         fb_header = _load_ttf(ImageFont, font_fallback_path, 34)
-        hdr_w = _measure_w(badge_header, font_header)
+        hdr_w = int(round(_measure_w(badge_header, font_header)))
         hdr_h = draw.textbbox((0, 0), badge_header, font=font_header)[3]
         hdr_y = 90
         hdr_mid_y = hdr_y + (hdr_h // 2) + 4
@@ -445,17 +509,17 @@ def generate_chapter_thumbnail(
         _draw_centered_glyphs(draw, badge_center_x, hdr_y, badge_header, font_header, fb_header, gold_main, shadow_offset=2)
 
         # 2. Hero Chapter / Range Number in novel's custom display font
-        num_str = str(badge_main_number)
-        max_num_w = panel_w - 24
-        num_font_size = 186 if len(num_str) <= 3 else (142 if len(num_str) <= 6 else 108)
+        num_str = re.sub(r"\s*-\s*", " - ", str(badge_main_number)) if ("reverend" in (series_title or "").lower() and "-" in str(badge_main_number)) else str(badge_main_number)
+        max_num_w = panel_w - 28
+        num_font_size = 166 if len(num_str) <= 3 else (136 if len(num_str) <= 6 else 104)
         font_num = _load_ttf(ImageFont, font_display_path, num_font_size)
         while _measure_w(num_str, font_num) > max_num_w and num_font_size > 44:
             num_font_size -= 4
             font_num = _load_ttf(ImageFont, font_display_path, num_font_size)
         num_bb = draw.textbbox((0, 0), num_str, font=font_num)
-        num_w = num_bb[2] - num_bb[0]
+        num_w = int(round(_measure_w(num_str, font_num)))
         num_h = num_bb[3] - num_bb[1]
-        num_y = max(148, 250 - (num_h // 2))
+        num_y = max(142, 240 - (num_h // 2))
         _draw_centered_glyphs(
             draw,
             badge_center_x,
@@ -468,7 +532,7 @@ def generate_chapter_thumbnail(
         )
 
         # 3. Ornamental Rule + Diamond
-        rule_y = max(368, num_y + num_h + 34)
+        rule_y = max(382, num_y + num_h + 44)
         rule_half = max(110, min(max(num_w // 2 + 48, 160), (panel_w // 2) - 24))
         draw.line([(badge_center_x - rule_half, rule_y), (badge_center_x - 10, rule_y)], fill=gold_main, width=2)
         draw.line([(badge_center_x + 10, rule_y), (badge_center_x + rule_half, rule_y)], fill=gold_main, width=2)
@@ -557,10 +621,13 @@ def generate_series_cover(
         cover_path, _ = _resolve_base_artwork(series_title)
         font_display_path, _, font_sub_path, font_fallback_path = _resolve_typography_paths(series_title)
 
-        has_clean_base_only = bool(cover_path and "_cover_base." in os.path.basename(cover_path).lower())
+        has_clean_base_only = bool(
+            (cover_path and "_cover_base." in os.path.basename(cover_path).lower())
+            or normalize_novel_name(series_title or "") in {"lordofthemysteries", "awimpsstrategyguidetoconquerthetower"}
+        )
         if cover_path and os.path.exists(cover_path):
             raw_img = Image.open(cover_path).convert("RGB")
-            img = ImageOps.fit(raw_img, (width, height), method=Image.Resampling.LANCZOS, centering=(0.5, 0.45))
+            img = ImageOps.fit(raw_img, (width, height), method=Image.Resampling.LANCZOS, centering=(0.5, 0.35 if has_clean_base_only else 0.45))
         else:
             img = Image.new("RGB", (width, height), palette["bg_dark"])
             has_clean_base_only = True
@@ -570,33 +637,28 @@ def generate_series_cover(
             overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
             o_draw = ImageDraw.Draw(overlay)
             bg_rgb = palette["bg_dark"]
-            # Soft bottom gradient for clean typography contrast
-            grad_top = int(height * 0.56)
+            # Soft bottom gradient for clean typography contrast (leaving portrait focus intact)
+            grad_top = int(height * 0.62)
             for y in range(grad_top, height):
                 t = (y - grad_top) / float(max(1, height - grad_top))
                 a = int(235 * (t ** 1.15))
                 o_draw.line([(0, y), (width, y)], fill=(bg_rgb[0], bg_rgb[1], bg_rgb[2], a))
             # Subtle top vignette
-            for y in range(0, int(height * 0.14)):
-                t = 1.0 - (y / float(max(1, int(height * 0.14))))
-                o_draw.line([(0, y), (width, y)], fill=(bg_rgb[0], bg_rgb[1], bg_rgb[2], int(125 * t)))
+            for y in range(0, int(height * 0.12)):
+                t = 1.0 - (y / float(max(1, int(height * 0.12))))
+                o_draw.line([(0, y), (width, y)], fill=(bg_rgb[0], bg_rgb[1], bg_rgb[2], int(105 * t)))
 
             img = Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB")
             draw = ImageDraw.Draw(img)
 
-            # Ornamental framing hairlines
-            draw.rectangle([(20, 20), (width - 20, height - 20)], outline=palette["accent"], width=2)
-            draw.rectangle([(28, 28), (width - 28, height - 28)], outline=palette["accent_dim"], width=1)
-
             def _measure_w(txt, fnt):
-                bb = draw.textbbox((0, 0), txt, font=fnt)
-                return max(0, bb[2] - bb[0])
+                return _text_advance_width(draw, txt, fnt)
 
             title_text = (series_title or "Audiobook").strip().upper()
             max_w = width - 96
-            chosen_sz = 72
+            chosen_sz = 64
             title_lines = [title_text]
-            for sz in [82, 74, 66, 58, 52, 46]:
+            for sz in [68, 62, 56, 50, 44]:
                 cand = _load_ttf(ImageFont, font_display_path, sz)
                 wrapped, fits = wrap_text_lines(title_text, lambda t, f=cand: _measure_w(t, f), max_w, max_lines=3)
                 title_lines = wrapped
@@ -607,21 +669,21 @@ def generate_series_cover(
             title_fb = _load_ttf(ImageFont, font_fallback_path, chosen_sz)
             line_h = int(chosen_sz * 1.18)
             block_h = len(title_lines) * line_h
-            cur_y = height - 145 - block_h
+            cur_y = height - 86 - block_h
 
-            # Kicker pill above title
-            kicker_font = _load_ttf(ImageFont, font_sub_path, 22)
-            _draw_centered_glyphs(draw, width // 2, cur_y - 44, "UNABRIDGED AUDIOBOOK", kicker_font, _load_ttf(ImageFont, font_fallback_path, 22), palette["accent"], shadow_offset=2)
+            # Kicker above title
+            kicker_font = _load_ttf(ImageFont, _resolve_typography_paths(series_title)[1], 21)
+            _draw_centered_glyphs(draw, width // 2, cur_y - 38, "UNABRIDGED AUDIOBOOK", kicker_font, _load_ttf(ImageFont, font_fallback_path, 21), palette["accent"], shadow_offset=2)
 
             for ln in title_lines:
                 _draw_centered_glyphs(draw, width // 2, cur_y, ln, title_font, title_fb, palette["title_fill"], shadow_offset=4)
                 cur_y += line_h
 
-            rule_y = cur_y + 14
+            rule_y = cur_y + 12
             draw.line([(width // 2 - 140, rule_y), (width // 2 + 140, rule_y)], fill=palette["accent"], width=2)
             if resolved_author and resolved_author.lower() != "unknown author":
-                auth_font = _load_ttf(ImageFont, font_sub_path, 26)
-                _draw_centered_glyphs(draw, width // 2, rule_y + 18, f"BY {resolved_author.upper()}", auth_font, _load_ttf(ImageFont, font_fallback_path, 26), palette["sub_fill"], shadow_offset=2)
+                auth_font = _load_ttf(ImageFont, font_sub_path, 24)
+                _draw_centered_glyphs(draw, width // 2, rule_y + 16, f"BY {resolved_author.upper()}", auth_font, _load_ttf(ImageFont, font_fallback_path, 24), palette["sub_fill"], shadow_offset=2)
 
         _save_pil_image(img, output_path, quality=88)
         return True
@@ -693,17 +755,16 @@ def generate_series_poster(
         panel_w = max(320, panel_right - panel_left)
 
         def _measure_w(txt, fnt):
-            bb = draw.textbbox((0, 0), txt, font=fnt)
-            return max(0, bb[2] - bb[0])
+            return _text_advance_width(draw, txt, fnt)
 
-        kicker_font = _load_ttf(ImageFont, font_serif_path, 42)
+        kicker_font = _load_ttf(ImageFont, font_serif_path, 38)
         _draw_centered_glyphs(
             draw,
             panel_center_x,
             int(height * 0.22),
-            "OFFICIAL AUDIOBOOK SERIES",
+            "AUDIOBOOK SERIES",
             kicker_font,
-            _load_ttf(ImageFont, font_fallback_path, 42),
+            _load_ttf(ImageFont, font_fallback_path, 38),
             palette["accent"],
             shadow_offset=2,
         )
@@ -739,18 +800,18 @@ def generate_series_poster(
 
         cur_y = rule_y + 42
         if resolved_author and resolved_author.lower() != "unknown author":
-            auth_f = _load_ttf(ImageFont, font_serif_path, 44)
+            auth_f = _load_ttf(ImageFont, font_serif_path, 40)
             _draw_centered_glyphs(
                 draw,
                 panel_center_x,
                 cur_y,
                 f"Written by {resolved_author}",
                 auth_f,
-                _load_ttf(ImageFont, font_fallback_path, 44),
+                _load_ttf(ImageFont, font_fallback_path, 40),
                 palette["title_fill"],
                 shadow_offset=2,
             )
-            cur_y += 68
+            cur_y += 66
 
         meta_line = "  •  ".join([x for x in (resolved_genre, resolved_status) if x])
         if meta_line:
@@ -807,6 +868,234 @@ def generate_series_assets_bundle(
     return res
 
 
+def _parse_chapter_thumb_metadata(series_title: str, original_name: str, db_records: list) -> dict:
+    """Extracts chapter number/range, subtitle, and part index from an existing cover filename & db records."""
+    stem = os.path.splitext(original_name or "")[0]
+    stem = re.sub(r"_(?:cover|thumb)$", "", stem, flags=re.I)
+
+    part_num = None
+    total_parts = None
+    m_part = re.search(r"[_\s-]+Part\s*(\d+)(?:\s*of\s*(\d+))?", stem, flags=re.I)
+    if m_part:
+        part_num = int(m_part.group(1))
+        if m_part.group(2):
+            total_parts = int(m_part.group(2))
+        elif part_num >= 2:
+            total_parts = part_num
+        stem_no_part = stem[:m_part.start()].strip()
+    else:
+        stem_no_part = stem
+
+    ch_num = "1"
+    ch_title = stem_no_part
+    m_range = re.search(r"\bChapters?\s*0*(\d+(?:\s*-\s*\d+)?)(?:\s*[_:\-–—]+\s*(.*))?$", stem_no_part, flags=re.I)
+    if m_range:
+        ch_num = re.sub(r"\s*-\s*", "-", m_range.group(1).strip())
+        sub = (m_range.group(2) or "").strip()
+        # Avoid redundant nested "Chapter N" duplicate inside title
+        sub = re.sub(r"^Chapter\s*[:_\- ]*\d+\s*[-_ :]*", "", sub, flags=re.I).strip()
+        if sub and "-" not in ch_num:
+            ch_title = f"Chapter {ch_num}: {sub}"
+        elif "-" in ch_num:
+            ch_title = f"Chapters {ch_num}"
+        else:
+            ch_title = f"Chapter {ch_num}"
+
+    # Fallback: check matching timeline/audio entry if title still missing
+    if "-" in ch_num and part_num and not total_parts:
+        sibs = [
+            r for r in db_records
+            if r.get("role") in ("cover", "chapter_audio") and f"Chapters {ch_num}" in str(r.get("original_name", ""))
+        ]
+        if len(sibs) >= 2:
+            total_parts = max(part_num, 2)
+
+    out_webp_name = re.sub(r"\.(?:jpg|jpeg|png|webp)$", ".webp", original_name, flags=re.I)
+    if not out_webp_name.lower().endswith(".webp"):
+        out_webp_name = f"{stem}_cover.webp"
+
+    return {
+        "chapter_number": ch_num,
+        "chapter_title": ch_title,
+        "part_num": part_num,
+        "total_parts": total_parts,
+        "target_name": out_webp_name,
+    }
+
+
+def refresh_hf_series_assets_and_thumbnails(
+    series_title: str,
+    repo_id: str = None,
+    token: str = None,
+    out_dir: str = "./output_covers",
+    refresh_chapter_thumbs: bool = True,
+    delete_superseded: bool = True,
+) -> dict:
+    """
+    Regenerates series cover.webp, poster.webp, and all existing chapter thumbnails
+    in `<series_title>/db.json`, uploading & updating indexes in ONE atomic HF commit.
+    """
+    import json
+    import urllib.parse
+    from PIL import Image
+    from huggingface_hub import CommitOperationAdd, CommitOperationDelete, HfApi, hf_hub_download
+    from hf_uploader import (
+        HTML_FRONTEND_TEMPLATE,
+        _hf_call_with_backoff,
+        _hf_commit_operations,
+        _utc_iso,
+        generate_disguised_name,
+    )
+
+    token = token or os.getenv("HF_TOKEN")
+    repo_id = repo_id or os.getenv("HF_REPO", "ausable14/DB")
+    if not token:
+        raise ValueError("HF_TOKEN is required to refresh HF covers/thumbnails.")
+    worker_url = os.getenv("WORKER_URL", "https://dl.e-ux.workers.dev").rstrip("/")
+    folder = series_title.strip("/")
+    api = HfApi(token=token)
+    info = get_novel_info(series_title)
+    author = info.get("author") or "Author"
+
+    safe = re.sub(r'[\/\\:\*\?"<>\|]', "_", series_title).strip()
+    work_dir = os.path.join(out_dir, safe, "refreshed")
+    os.makedirs(work_dir, exist_ok=True)
+
+    # 1. Fetch existing db.json
+    db_filename = f"{folder}/db.json"
+    try:
+        db_local = _hf_call_with_backoff(hf_hub_download, repo_id=repo_id, filename=db_filename, repo_type="dataset", token=token, label="HF dl db.json")
+        with open(db_local, "r", encoding="utf-8") as f:
+            db_records = json.load(f)
+        if not isinstance(db_records, list):
+            db_records = []
+    except Exception:
+        db_records = []
+
+    ops = []
+    temp_files = []
+    old_paths_candidate_delete = set()
+
+    def _queue_image(local_path: str, role: str, target_name: str, extra: dict = None) -> dict:
+        with Image.open(local_path) as im:
+            im.verify()
+        fid, disg_name = generate_disguised_name(local_path)
+        remote_path = f"{folder}/{disg_name}"
+        file_mb = round(os.path.getsize(local_path) / (1024 * 1024), 3)
+        ops.append(CommitOperationAdd(path_in_repo=remote_path, path_or_fileobj=local_path))
+        rec = {
+            "id": fid,
+            "role": role,
+            "original_name": target_name,
+            "disguised_name": disg_name,
+            "path": remote_path,
+            "size_mb": file_mb,
+            "series": series_title,
+            "image_format": "webp",
+            "direct_url": f"https://huggingface.co/datasets/{repo_id}/resolve/main/{remote_path}",
+            "download_url": f"{worker_url}/?repo={repo_id}&file={remote_path}&name={urllib.parse.quote(target_name)}",
+            "uploaded_at": _utc_iso(),
+        }
+        if extra:
+            rec.update(extra)
+        return rec
+
+    # 2. Series cover.webp & poster.webp
+    cov_p = os.path.join(work_dir, "cover.webp")
+    pos_p = os.path.join(work_dir, "poster.webp")
+    series_recs = []
+    if generate_series_cover(series_title, cov_p):
+        series_recs.append(_queue_image(cov_p, "series_cover", "cover.webp"))
+    if generate_series_poster(series_title, pos_p):
+        series_recs.append(_queue_image(pos_p, "series_poster", "poster.webp"))
+
+    for sr in series_recs:
+        for idx, old in enumerate(list(db_records)):
+            if old.get("role") == sr["role"]:
+                if old.get("path") and old["path"] != sr["path"]:
+                    old_paths_candidate_delete.add(old["path"])
+        db_records = [r for r in db_records if r.get("role") != sr["role"]]
+        db_records.insert(0, sr)
+
+    # 3. Regenerate existing chapter thumbnails
+    refreshed_thumbs = 0
+    if refresh_chapter_thumbs:
+        for idx, rec in enumerate(list(db_records)):
+            if rec.get("role") != "cover":
+                continue
+            orig_name = rec.get("original_name") or ""
+            meta = _parse_chapter_thumb_metadata(series_title, orig_name, db_records)
+            out_thumb = os.path.join(work_dir, meta["target_name"])
+            ok = generate_chapter_thumbnail(
+                series_title=series_title,
+                chapter_title=meta["chapter_title"],
+                chapter_number=meta["chapter_number"],
+                author=author,
+                output_path=out_thumb,
+                part_num=meta["part_num"],
+                total_parts=meta["total_parts"],
+            )
+            if ok and os.path.exists(out_thumb):
+                new_rec = _queue_image(out_thumb, "cover", meta["target_name"])
+                if rec.get("path") and rec["path"] != new_rec["path"]:
+                    old_paths_candidate_delete.add(rec["path"])
+                db_records[idx] = new_rec
+                refreshed_thumbs += 1
+
+    # 4. Write updated db.json + index.html + manifest.json and commit atomically
+    db_tmp = os.path.join(work_dir, "db.json")
+    html_tmp = os.path.join(work_dir, "index.html")
+    m_tmp = os.path.join(work_dir, "manifest.json")
+    temp_files.extend([db_tmp, html_tmp, m_tmp])
+    with open(db_tmp, "w", encoding="utf-8") as f:
+        json.dump(db_records, f, indent=2, ensure_ascii=False)
+    with open(html_tmp, "w", encoding="utf-8") as f:
+        f.write(HTML_FRONTEND_TEMPLATE)
+    ops.append(CommitOperationAdd(path_in_repo=db_filename, path_or_fileobj=db_tmp))
+    ops.append(CommitOperationAdd(path_in_repo=f"{folder}/index.html", path_or_fileobj=html_tmp))
+
+    try:
+        m_local = _hf_call_with_backoff(hf_hub_download, repo_id=repo_id, filename="manifest.json", repo_type="dataset", token=token, label="HF dl manifest")
+        with open(m_local, "r", encoding="utf-8") as mf:
+            novels_list = json.load(mf).get("novels", [])
+    except Exception:
+        novels_list = []
+    if folder not in novels_list:
+        novels_list.append(folder)
+    with open(m_tmp, "w", encoding="utf-8") as mf:
+        json.dump({"novels": novels_list, "updated_at": _utc_iso()}, mf, indent=2)
+    ops.append(CommitOperationAdd(path_in_repo="manifest.json", path_or_fileobj=m_tmp))
+
+    still_referenced = {r.get("path") for r in db_records if r.get("path")}
+    deleted_count = 0
+    if delete_superseded:
+        for old_p in sorted(old_paths_candidate_delete):
+            if old_p not in still_referenced:
+                ops.append(CommitOperationDelete(path_in_repo=old_p))
+                deleted_count += 1
+
+    # Deduplicate ops by path_in_repo keeping latest Add
+    dedup = {}
+    for op in ops:
+        dedup[op.path_in_repo] = op
+    final_ops = list(dedup.values())
+
+    _hf_commit_operations(
+        api,
+        repo_id,
+        "dataset",
+        final_ops,
+        f"Refresh cover/poster + {refreshed_thumbs} WebP thumbnails for {series_title}",
+    )
+    print(f"[✓] [HF] '{series_title}': refreshed {len(series_recs)} series art + {refreshed_thumbs} thumbnails, deleted {deleted_count} superseded blobs in 1 atomic commit!", flush=True)
+    return {
+        "series": series_title,
+        "series_assets": len(series_recs),
+        "refreshed_thumbnails": refreshed_thumbs,
+        "deleted_superseded": deleted_count,
+    }
+
+
 if __name__ == "__main__":
     import argparse
     import json
@@ -815,12 +1104,16 @@ if __name__ == "__main__":
     parser.add_argument("--novels", nargs="+", default=["Shadow Slave", "Lord of the Mysteries", "Reverend Insanity", "The Author's POV", "The Nameless Extra I Proofread This World"])
     parser.add_argument("--out-dir", default="./output_covers")
     parser.add_argument("--upload-hf", action="store_true", help="Upload generated series cover.webp & poster.webp to HF.")
+    parser.add_argument("--refresh-thumbnails", action="store_true", help="Also regenerate and replace all existing chapter thumbnails on HF in 1 atomic commit per novel.")
     parser.add_argument("--repo", default=os.getenv("HF_REPO", "ausable14/DB"))
     args = parser.parse_args()
 
-    tok = os.getenv("HF_TOKEN") if args.upload_hf else None
+    tok = os.getenv("HF_TOKEN") if (args.upload_hf or args.refresh_thumbnails) else None
     results = []
     for n in args.novels:
-        r = generate_series_assets_bundle(n, out_dir=args.out_dir, upload_to_hf_repo=(args.repo if args.upload_hf else None), hf_token=tok)
+        if args.refresh_thumbnails:
+            r = refresh_hf_series_assets_and_thumbnails(n, repo_id=args.repo, token=tok, out_dir=args.out_dir, refresh_chapter_thumbs=True)
+        else:
+            r = generate_series_assets_bundle(n, out_dir=args.out_dir, upload_to_hf_repo=(args.repo if args.upload_hf else None), hf_token=tok)
         results.append(r)
     print(json.dumps(results, indent=2, default=str))
