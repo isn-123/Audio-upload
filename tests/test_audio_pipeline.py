@@ -825,6 +825,101 @@ class TestOptimizationReconstructionAndSync(unittest.TestCase):
             self.assertEqual(c_segs[1]["start"], 1.0)
             self.assertEqual(c_segs[1]["end"], 2.5)
 
+    def test_reconstruct_novel_end_to_end_pipeline(self):
+        import shutil
+        import subprocess as sp
+        import reconstruct_audiobooks as ra
+
+        ch1_txt = " ".join(f"klein crimson moon backlund tarot clocktower token{i}" for i in range(45))
+        fake_chapters = {
+            1: {
+                "number": 1,
+                "title": "Chapter 1: Crimson",
+                "sentences_display": [ch1_txt],
+                "tokens": ra._norm_tokens(ch1_txt),
+                "opening_tokens": ra._norm_tokens(ch1_txt)[:24],
+            }
+        }
+        fake_discovered = {
+            "audio_items": [{
+                "audio_item": {
+                    "id": "aud1",
+                    "name": "001 - Lord of the Mysteries Chapter 1-1 - Immersive audiobook experience.mp3",
+                    "size": 0,
+                    "download": "https://dl.example/001.mp3",
+                }
+            }]
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src_mp3 = os.path.join(tmp, "source_sample.mp3")
+            has_ffmpeg = bool(shutil.which("ffmpeg"))
+            if has_ffmpeg:
+                sp.run([
+                    "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=2.5",
+                    "-c:a", "libmp3lame", "-b:a", "64k", src_mp3,
+                ], check=True)
+            else:
+                with open(src_mp3, "wb") as f:
+                    f.write(b"\xff\xfb\x90\x00" * 512)
+
+            records_out = os.path.join(tmp, "records.json")
+            audit_out = os.path.join(tmp, "audit.json")
+
+            def fake_dl(url, dest_path, expected_size=None, retries=4):
+                shutil.copy2(src_mp3, dest_path)
+
+            fake_w_segs = [{"start": 0.1, "end": 2.4, "text": ch1_txt}]
+
+            def fake_reencode(s_mp3, keeps, out_opus, **kw):
+                with open(out_opus, "wb") as f:
+                    f.write(b"OggS" * 512)
+                return True
+
+            with patch.dict(os.environ, {"HF_TOKEN": "hf_test_dummy"}), \
+                 patch.object(ra, "load_all_novel_chapters", return_value=(fake_chapters, fake_discovered)), \
+                 patch.object(ra, "ensure_novel_assets", return_value={}), \
+                 patch.object(ra, "ensure_novel_font", return_value=None), \
+                 patch.object(ra, "fetch_hf_db_records", return_value=[]), \
+                 patch.object(ra, "_stream_download_with_retry", side_effect=fake_dl), \
+                 patch.object(ra, "transcribe_audio_cached", return_value=fake_w_segs), \
+                 patch.object(ra, "upload_bundle_to_hf", return_value={"all": [{"id": "rec1", "role": "chapter_audio", "path": "Lord of the Mysteries/x.dat"}]}) as mock_up:
+                if has_ffmpeg:
+                    rep = ra.reconstruct_novel(
+                        novel_name="Lord of the Mysteries",
+                        parts_filter="1",
+                        upload_hf=True,
+                        defer_index=True,
+                        work_dir=tmp,
+                        records_out_path=records_out,
+                        audit_out_path=audit_out,
+                        silence_threshold_sec=6.0,
+                    )
+                else:
+                    with patch.object(ra, "get_audio_duration", return_value=2.5), \
+                         patch.object(ra, "detect_audio_silences", return_value=[]), \
+                         patch.object(ra, "_reencode_keep_intervals_to_opus", side_effect=fake_reencode), \
+                         patch.object(ra, "generate_chapter_thumbnail", side_effect=lambda **kw: open(kw["output_path"], "wb").write(b"RIFF\x00\x00\x00\x00WEBPVP8 ") or True), \
+                         patch.object(ra, "embed_chapters_into_audio", return_value=True), \
+                         patch.object(ra, "embed_cover_in_audio", return_value=True):
+                        rep = ra.reconstruct_novel(
+                            novel_name="Lord of the Mysteries",
+                            parts_filter="1",
+                            upload_hf=True,
+                            defer_index=True,
+                            work_dir=tmp,
+                            records_out_path=records_out,
+                            audit_out_path=audit_out,
+                            silence_threshold_sec=6.0,
+                        )
+                self.assertEqual(len(rep["processed_parts"]), 1)
+                self.assertEqual(rep["processed_parts"][0]["aligned_range"], "1")
+                mock_up.assert_called_once()
+                self.assertTrue(os.path.exists(records_out))
+                self.assertTrue(os.path.exists(audit_out))
+                self.assertTrue(os.path.exists(os.path.join(tmp, "audit.md")))
+
 
 if __name__ == "__main__":
     unittest.main()

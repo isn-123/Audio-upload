@@ -997,7 +997,7 @@ def reconstruct_novel(
             silences=silences,
             hint_range=hint,
             total_duration=dur,
-            silence_trim_threshold_sec=silence_trim_threshold_sec,
+            silence_trim_threshold_sec=silence_threshold_sec,
         )
 
         # Determine true aligned chapter bounds
