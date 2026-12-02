@@ -1147,21 +1147,21 @@ class TestOptimizationReconstructionAndSync(unittest.TestCase):
                 calls.append(cmd)
                 if len(cmd) >= 3 and cmd[:3] == ["kaggle", "kernels", "push"]:
                     push_dir = cmd[4]
-                    nb_path = os.path.join(push_dir, "audio-reconstruct-r2.ipynb")
+                    nb_path = os.path.join(push_dir, "audio-reconstruct-pipeline-r2.ipynb")
                     meta_path = os.path.join(push_dir, "kernel-metadata.json")
                     self.assertTrue(os.path.exists(nb_path))
                     self.assertTrue(os.path.exists(meta_path))
                     nb = _json.load(open(nb_path, "r", encoding="utf-8"))
                     meta = _json.load(open(meta_path, "r", encoding="utf-8"))
                     self.assertTrue(meta["enable_gpu"])
-                    self.assertEqual(meta["id"], "mlitus/audio-reconstruct-r2")
+                    self.assertEqual(meta["id"], "mlitus/audio-reconstruct-pipeline-r2")
                     self.assertEqual(nb["metadata"]["kaggle"]["accelerator"], "nvidiaTeslaT4")
                     all_src = "\n".join("".join(c["source"]) for c in nb["cells"])
                     self.assertIn("/tmp/engine", all_src)
                     self.assertIn("--work-dir', '/tmp/reconstruct_work'", all_src)
                     self.assertIn("/kaggle/working/records_ss-35-50.json", all_src)
                     self.assertIn("--defer-index", all_src)
-                    return types.SimpleNamespace(returncode=0, stdout="Kernel version 1 successfully pushed", stderr="")
+                    return types.SimpleNamespace(returncode=0, stdout="Kernel version 1 successfully pushed. https://www.kaggle.com/code/mlitus/audio-reconstruct-pipeline-r2", stderr="")
                 if len(cmd) >= 3 and cmd[:3] == ["kaggle", "kernels", "status"]:
                     return types.SimpleNamespace(returncode=0, stdout="KernelWorkerStatus.COMPLETE", stderr="")
                 if len(cmd) >= 3 and cmd[:3] == ["kaggle", "kernels", "output"]:

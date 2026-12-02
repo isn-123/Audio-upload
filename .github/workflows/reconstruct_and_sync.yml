@@ -39,6 +39,11 @@ on:
         required: false
         type: boolean
         default: true
+      attach_kaggle:
+        description: 'Attach to already-running Kaggle kernels without pushing a new version'
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   plan-slices:
@@ -127,6 +132,9 @@ jobs:
           fi
           if [ "${{ github.event.inputs.audit_only }}" = "true" ]; then
             CMD="$CMD --audit-only"
+          fi
+          if [ "${{ github.event.inputs.attach_kaggle }}" = "true" ]; then
+            CMD="$CMD --attach-only"
           fi
           eval $CMD
           ls -lh artifacts_out/

@@ -7,6 +7,7 @@ Uses unlimited Kaggle CPU runners by default (no GPU quota burned) with optional
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -44,6 +45,7 @@ def main():
     parser.add_argument("--slug", default="", help="Artifact/slice slug in reconstruct mode.")
     parser.add_argument("--kernel-slug", default="", help="Explicit Kaggle kernel slug override.")
     parser.add_argument("--output-dir", default="", help="Download Kaggle kernel outputs/logs to this directory when --wait completes.")
+    parser.add_argument("--attach-only", action="store_true", help="Do not push a new version; attach and wait on an already-pushed Kaggle kernel.")
     parser.add_argument("--gpu", action="store_true", default=False, help="Enable Kaggle T4 GPU (e.g. for Whisper alignment).")
     parser.add_argument("--wait", action="store_true", help="Wait and stream kernel status until completion.")
     parser.add_argument("-p", "--privacy", default="private", help=argparse.SUPPRESS)
@@ -110,7 +112,7 @@ def main():
     if args.kernel_slug.strip():
         kernel_slug = args.kernel_slug.strip()
     elif is_reconstruct:
-        kernel_slug = f"audio-reconstruct-r{runner_id}"
+        kernel_slug = f"audio-reconstruct-pipeline-r{runner_id}"
     else:
         kernel_slug = "audio-mega-audiobook-pipeline" if runner_id == 1 else f"audio-mega-audiobook-pipeline-r{runner_id}"
     is_cpu_only = not args.gpu
@@ -313,52 +315,60 @@ def main():
         "nbformat_minor": 2,
     }
 
-    kernel_dir = os.path.join(tempfile.gettempdir(), f"kaggle_audio_deploy_{runner_id}_{kernel_slug}")
-    os.makedirs(kernel_dir, exist_ok=True)
-    kernel_file = os.path.join(kernel_dir, f"{kernel_slug}.ipynb")
-    with open(kernel_file, "w", encoding="utf-8") as f:
-        json.dump(notebook, f, indent=1)
-
-    meta = {
-        "id": f"{kaggle_user}/{kernel_slug}",
-        "title": f"Audio Reconstruct Pipeline R{runner_id}" if is_reconstruct else (f"Audio Mega Audiobook Pipeline R{runner_id}" if runner_id > 1 else "Audio Mega Audiobook Pipeline"),
-        "code_file": f"{kernel_slug}.ipynb",
-        "language": "python",
-        "kernel_type": "notebook",
-        "is_private": True,
-        "enable_gpu": not is_cpu_only,
-        "enable_tpu": False,
-        "enable_internet": True,
-        "dataset_sources": [],
-        "competition_sources": [],
-        "kernel_sources": [],
-        "model_sources": [],
-    }
-    with open(os.path.join(kernel_dir, "kernel-metadata.json"), "w", encoding="utf-8") as f:
-        json.dump(meta, f, indent=2)
-
-    res = subprocess.run(["kaggle", "kernels", "push", "-p", kernel_dir], capture_output=True, text=True)
-    out_msg = (res.stdout or "") + (res.stderr or "")
-    print(out_msg)
-
-    if not is_cpu_only and ("quota" in out_msg.lower() or "maximum" in out_msg.lower() or res.returncode != 0):
-        print("[!] GPU unavailable/quota reached. Falling back to unlimited CPU...", flush=True)
-        notebook["metadata"]["accelerator"] = "none"
-        notebook["metadata"]["kaggle"]["accelerator"] = "none"
-        notebook["metadata"]["kaggle"]["isGpuEnabled"] = False
-        meta["enable_gpu"] = False
+    if not args.attach_only:
+        kernel_dir = os.path.join(tempfile.gettempdir(), f"kaggle_audio_deploy_{runner_id}_{kernel_slug}")
+        os.makedirs(kernel_dir, exist_ok=True)
+        kernel_file = os.path.join(kernel_dir, f"{kernel_slug}.ipynb")
         with open(kernel_file, "w", encoding="utf-8") as f:
             json.dump(notebook, f, indent=1)
+
+        meta = {
+            "id": f"{kaggle_user}/{kernel_slug}",
+            "title": f"Audio Reconstruct Pipeline R{runner_id}" if is_reconstruct else (f"Audio Mega Audiobook Pipeline R{runner_id}" if runner_id > 1 else "Audio Mega Audiobook Pipeline"),
+            "code_file": f"{kernel_slug}.ipynb",
+            "language": "python",
+            "kernel_type": "notebook",
+            "is_private": True,
+            "enable_gpu": not is_cpu_only,
+            "enable_tpu": False,
+            "enable_internet": True,
+            "dataset_sources": [],
+            "competition_sources": [],
+            "kernel_sources": [],
+            "model_sources": [],
+        }
         with open(os.path.join(kernel_dir, "kernel-metadata.json"), "w", encoding="utf-8") as f:
             json.dump(meta, f, indent=2)
-        res = subprocess.run(["kaggle", "kernels", "push", "-p", kernel_dir], capture_output=True, text=True)
-        print(res.stdout or res.stderr)
-        if res.returncode != 0:
-            sys.exit(1)
-    elif res.returncode != 0:
-        sys.exit(1)
 
-    print(f"✨ Dispatched Kaggle Runner #{runner_id}: https://www.kaggle.com/code/{kaggle_user}/{kernel_slug}")
+        res = subprocess.run(["kaggle", "kernels", "push", "-p", kernel_dir], capture_output=True, text=True)
+        out_msg = (res.stdout or "") + (res.stderr or "")
+        print(out_msg)
+
+        if not is_cpu_only and ("quota" in out_msg.lower() or "maximum" in out_msg.lower() or res.returncode != 0):
+            print("[!] GPU unavailable/quota reached. Falling back to unlimited CPU...", flush=True)
+            notebook["metadata"]["accelerator"] = "none"
+            notebook["metadata"]["kaggle"]["accelerator"] = "none"
+            notebook["metadata"]["kaggle"]["isGpuEnabled"] = False
+            meta["enable_gpu"] = False
+            with open(kernel_file, "w", encoding="utf-8") as f:
+                json.dump(notebook, f, indent=1)
+            with open(os.path.join(kernel_dir, "kernel-metadata.json"), "w", encoding="utf-8") as f:
+                json.dump(meta, f, indent=2)
+            res = subprocess.run(["kaggle", "kernels", "push", "-p", kernel_dir], capture_output=True, text=True)
+            out_msg = (res.stdout or "") + (res.stderr or "")
+            print(out_msg)
+            if res.returncode != 0:
+                sys.exit(1)
+        elif res.returncode != 0:
+            sys.exit(1)
+
+        m_url = re.search(r"https?://(?:www\.)?kaggle\.com/code/([^/\s]+)/([^\s/?#]+)", out_msg)
+        if m_url:
+            kaggle_user, kernel_slug = m_url.group(1), m_url.group(2)
+
+        print(f"✨ Dispatched Kaggle Runner #{runner_id}: https://www.kaggle.com/code/{kaggle_user}/{kernel_slug}")
+    else:
+        print(f"🔗 Attaching to existing Kaggle Runner #{runner_id}: https://www.kaggle.com/code/{kaggle_user}/{kernel_slug}")
 
     if args.wait:
         start_time = time.time()
@@ -366,8 +376,11 @@ def main():
         poll_interval = 30 if is_reconstruct else 15
         final_status = ""
         consecutive_poll_errs = 0
+        first_poll = True
         while True:
-            time.sleep(poll_interval)
+            if not first_poll:
+                time.sleep(poll_interval)
+            first_poll = False
             status_res = subprocess.run(["kaggle", "kernels", "status", f"{kaggle_user}/{kernel_slug}"], capture_output=True, text=True)
             status = (status_res.stdout or status_res.stderr or "").strip()
             if status_res.returncode != 0:
@@ -397,6 +410,16 @@ def main():
                 text=True,
             )
             print(dl_res.stdout or dl_res.stderr, flush=True)
+            if final_status != "COMPLETE":
+                for root_d, _, fns in os.walk(args.output_dir.strip()):
+                    for fn in sorted(fns):
+                        if fn.endswith(".log"):
+                            lp = os.path.join(root_d, fn)
+                            try:
+                                tail = open(lp, "r", encoding="utf-8", errors="replace").read()[-4000:]
+                                print(f"\n--- Tail of {fn} ---\n{tail}\n", flush=True)
+                            except Exception:
+                                pass
 
         if final_status != "COMPLETE":
             print(f"[✗] Kaggle Runner #{runner_id} ended with status: {final_status}", flush=True)
