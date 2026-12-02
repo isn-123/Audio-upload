@@ -1134,6 +1134,53 @@ class TestOptimizationReconstructionAndSync(unittest.TestCase):
         self.assertTrue(any(s.get("reason") == "confirmed_dead_silence" for s in audit["excluded_spans"]))
         self.assertTrue(any(a.get("type") == "non_speech_audio_gap" for a in audit["anomalies"]))
 
+    def test_trigger_kaggle_reconstruct_gpu_notebook_generation(self):
+        import json as _json
+        import tempfile as _tmp
+        import trigger_kaggle as tk
+
+        with _tmp.TemporaryDirectory() as tmp:
+            out_dir = os.path.join(tmp, "out")
+            calls = []
+
+            def fake_sub(cmd, **kw):
+                calls.append(cmd)
+                if len(cmd) >= 3 and cmd[:3] == ["kaggle", "kernels", "push"]:
+                    push_dir = cmd[4]
+                    nb_path = os.path.join(push_dir, "audio-reconstruct-r2.ipynb")
+                    meta_path = os.path.join(push_dir, "kernel-metadata.json")
+                    self.assertTrue(os.path.exists(nb_path))
+                    self.assertTrue(os.path.exists(meta_path))
+                    nb = _json.load(open(nb_path, "r", encoding="utf-8"))
+                    meta = _json.load(open(meta_path, "r", encoding="utf-8"))
+                    self.assertTrue(meta["enable_gpu"])
+                    self.assertEqual(meta["id"], "mlitus/audio-reconstruct-r2")
+                    self.assertEqual(nb["metadata"]["kaggle"]["accelerator"], "nvidiaTeslaT4")
+                    all_src = "\n".join("".join(c["source"]) for c in nb["cells"])
+                    self.assertIn("/tmp/engine", all_src)
+                    self.assertIn("--work-dir', '/tmp/reconstruct_work'", all_src)
+                    self.assertIn("/kaggle/working/records_ss-35-50.json", all_src)
+                    self.assertIn("--defer-index", all_src)
+                    return types.SimpleNamespace(returncode=0, stdout="Kernel version 1 successfully pushed", stderr="")
+                if len(cmd) >= 3 and cmd[:3] == ["kaggle", "kernels", "status"]:
+                    return types.SimpleNamespace(returncode=0, stdout="KernelWorkerStatus.COMPLETE", stderr="")
+                if len(cmd) >= 3 and cmd[:3] == ["kaggle", "kernels", "output"]:
+                    return types.SimpleNamespace(returncode=0, stdout="Output files downloaded", stderr="")
+                return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            with patch.dict(os.environ, {"KAGGLE_API_TOKEN": "KGAT_dummy", "KAGGLE_USERNAME": "mlitus", "HF_TOKEN": "hf_dummy"}), \
+                 patch.object(tk.tempfile, "gettempdir", return_value=tmp), \
+                 patch.object(tk.time, "sleep", return_value=None), \
+                 patch.object(tk.subprocess, "run", side_effect=fake_sub), \
+                 patch.object(sys, "argv", [
+                     "trigger_kaggle.py", "--mode", "reconstruct", "--gpu", "--wait",
+                     "--runner-id", "2", "--novel", "Shadow Slave", "--parts", "35-50",
+                     "--slug", "ss-35-50", "--defer-index", "--output-dir", out_dir,
+                 ]):
+                tk.main()
+
+            self.assertTrue(any(c[:3] == ["kaggle", "kernels", "output"] for c in calls))
+
 
 if __name__ == "__main__":
     unittest.main()

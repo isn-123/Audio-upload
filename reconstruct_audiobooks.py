@@ -793,20 +793,65 @@ def transcribe_audio_cached(audio_path: str, cache_json_path: str, model_size: s
     segments_out = []
     try:
         import gc
+        import glob as _glob
         from faster_whisper import WhisperModel
         device = "cpu"
         compute_type = "int8"
         try:
             import torch
             if torch.cuda.is_available():
+                # Ensure pip-installed NVIDIA cuDNN/cuBLAS shared libraries are discoverable on Kaggle/Linux
+                for _sp in sys.path:
+                    if os.path.isdir(os.path.join(_sp, "nvidia")):
+                        _lib_dirs = _glob.glob(os.path.join(_sp, "nvidia", "*", "lib"))
+                        if _lib_dirs:
+                            os.environ["LD_LIBRARY_PATH"] = os.pathsep.join(
+                                _lib_dirs + ([os.environ["LD_LIBRARY_PATH"]] if os.environ.get("LD_LIBRARY_PATH") else [])
+                            )
+                            break
                 device = "cuda"
                 compute_type = "float16"
         except Exception:
             pass
         print(f"  [Whisper] Transcribing '{os.path.basename(audio_path)}' with faster-whisper ({model_size}, {device})...", flush=True)
-        model = WhisperModel(model_size, device=device, compute_type=compute_type, cpu_threads=os.cpu_count() or 4)
+        try:
+            model = WhisperModel(model_size, device=device, compute_type=compute_type, cpu_threads=os.cpu_count() or 4)
+        except Exception as _gpu_init_exc:
+            if device == "cuda":
+                print(f"  [!] Whisper CUDA init failed ({_gpu_init_exc}); falling back to CPU int8...", flush=True)
+                device = "cpu"
+                compute_type = "int8"
+                model = WhisperModel(model_size, device=device, compute_type=compute_type, cpu_threads=os.cpu_count() or 4)
+            else:
+                raise
         tmp_pcm = cache_json_path + ".16k.s16le"
         transcribed_via_pcm = False
+
+        def _transcribe_array(arr):
+            nonlocal model, device, compute_type
+            try:
+                segs, _ = model.transcribe(
+                    arr,
+                    beam_size=1,
+                    vad_filter=True,
+                    condition_on_previous_text=False,
+                )
+                return list(segs)
+            except Exception as _cuda_run_exc:
+                if device == "cuda":
+                    print(f"  [!] Whisper CUDA runtime failed ({_cuda_run_exc}); switching model to CPU int8...", flush=True)
+                    device = "cpu"
+                    compute_type = "int8"
+                    model = WhisperModel(model_size, device=device, compute_type=compute_type, cpu_threads=os.cpu_count() or 4)
+                    segs, _ = model.transcribe(
+                        arr,
+                        beam_size=1,
+                        vad_filter=True,
+                        condition_on_previous_text=False,
+                    )
+                    return list(segs)
+                raise
+
         try:
             import numpy as np
             dec_cmd = [
@@ -822,12 +867,7 @@ def transcribe_audio_cached(audio_path: str, cache_json_path: str, model_size: s
                     pcm_i16 = np.fromfile(tmp_pcm, dtype=np.int16)
                     whisper_arr = pcm_i16.astype(np.float32) / 32768.0
                     del pcm_i16
-                    segs, _ = model.transcribe(
-                        whisper_arr,
-                        beam_size=1,
-                        vad_filter=True,
-                        condition_on_previous_text=False,
-                    )
+                    segs = _transcribe_array(whisper_arr)
                     for seg in segs:
                         txt = (seg.text or "").strip()
                         if txt:
@@ -857,12 +897,7 @@ def transcribe_audio_cached(audio_path: str, cache_json_path: str, model_size: s
                             pcm_i16 = np.frombuffer(raw[:usable], dtype=np.int16)
                             whisper_arr = pcm_i16.astype(np.float32) / 32768.0
                             del raw, pcm_i16
-                            segs, _ = model.transcribe(
-                                whisper_arr,
-                                beam_size=1,
-                                vad_filter=True,
-                                condition_on_previous_text=False,
-                            )
+                            segs = _transcribe_array(whisper_arr)
                             added = 0
                             for seg in segs:
                                 txt = (seg.text or "").strip()
@@ -1423,6 +1458,7 @@ if __name__ == "__main__":
     parser.add_argument("--defer-index", action="store_true")
     parser.add_argument("--records-out", help="Output path for deferred HF record list JSON")
     parser.add_argument("--audit-out", help="Output path for alignment audit JSON")
+    parser.add_argument("--work-dir", help="Optional scratch directory for downloaded audio and caches")
     parser.add_argument("--merge-records-dir", help="Merge all deferred records_*.json inside directory to HF")
     args = parser.parse_args()
 
@@ -1464,6 +1500,7 @@ if __name__ == "__main__":
         upload_hf=not args.no_upload,
         force_existing=args.force,
         silence_threshold_sec=args.silence_threshold,
+        work_dir=args.work_dir,
         defer_index=args.defer_index,
         records_out_path=args.records_out,
         audit_out_path=args.audit_out,
