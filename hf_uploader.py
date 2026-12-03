@@ -1124,6 +1124,6 @@ if __name__ == "__main__":
         print(json.dumps(res, indent=2))
     elif args.file:
         record = upload_to_hf(args.file, repo_id=args.repo, path_in_repo=args.folder)
+        print(json.dumps(record, indent=2))
     else:
         parser.error("Provide a file to upload or --purge-chapters NOVEL")
-    print(json.dumps(record, indent=2))
