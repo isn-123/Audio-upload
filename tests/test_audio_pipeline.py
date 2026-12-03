@@ -1597,6 +1597,224 @@ class TestOptimizationReconstructionAndSync(unittest.TestCase):
             self.assertEqual(mock_single.call_count, 2)
             self.assertEqual(sorted(seen_single), ["Chapter 1 - Test.txt", "Chapter 2 - Test.txt"])
 
+    def test_boundary_chapter_stitching_across_parts_and_slices(self):
+        import reconstruct_audiobooks as ra
+
+        long_txt = " ".join(f"klein benson melissa moretti tingen token{i}" for i in range(400))  # 2000 words -> ~816s expected
+        fake_chapters = {
+            694: {"number": 694, "title": "Chapter 694: Burn", "sentences_display": [long_txt], "tokens": ra._norm_tokens(long_txt), "opening_tokens": ra._norm_tokens(long_txt)[:12]},
+            695: {"number": 695, "title": "Chapter 695: Contrast", "sentences_display": [long_txt], "tokens": ra._norm_tokens(long_txt), "opening_tokens": ra._norm_tokens(long_txt)[:12]},
+            696: {"number": 696, "title": "Chapter 696: Guardian", "sentences_display": [long_txt], "tokens": ra._norm_tokens(long_txt), "opening_tokens": ra._norm_tokens(long_txt)[:12]},
+        }
+        exp_dur = ra._expected_chapter_duration_sec(fake_chapters[695])
+        self.assertTrue(ra._should_stitch_boundary_pair(502.4, 366.3, exp_dur))
+        self.assertFalse(ra._should_stitch_boundary_pair(800.0, 790.0, exp_dur))
+        self.assertFalse(ra._should_stitch_boundary_pair(10.0, 800.0, exp_dur))
+
+        # Test cross-slice duplicate resolution inside merge_collected_records
+        with tempfile.TemporaryDirectory() as tmp:
+            rec_a = {
+                "id": "head695", "role": "chapter_audio",
+                "original_name": "Lord of the Mysteries - Chapter 695 - Contrast.opus",
+                "chapters": [695], "source_part": 16, "duration_sec": 502.4, "size_mb": 4.34,
+                "direct_url": "https://hf.example/head.dat", "uploaded_at": "2026-12-03T07:40:00Z",
+            }
+            cov_a = {"id": "ch1", "role": "cover", "original_name": "Lord of the Mysteries - Chapter 695 - Contrast_cover.webp", "uploaded_at": "2026-12-03T07:40:00Z"}
+            rec_b = {
+                "id": "tail695", "role": "chapter_audio",
+                "original_name": "Lord of the Mysteries - Chapter 695 - Contrast.opus",
+                "chapters": [695], "source_part": 17, "duration_sec": 366.3, "size_mb": 3.19,
+                "direct_url": "https://hf.example/tail.dat", "uploaded_at": "2026-12-03T07:43:00Z",
+            }
+            cov_b = {"id": "ct1", "role": "cover", "original_name": "Lord of the Mysteries - Chapter 695 - Contrast_cover.webp", "uploaded_at": "2026-12-03T07:43:00Z"}
+            with open(os.path.join(tmp, "records_p16.json"), "w") as f:
+                json.dump({"novel": "Lord of the Mysteries", "records": [rec_a, cov_a]}, f)
+            with open(os.path.join(tmp, "records_p17.json"), "w") as f:
+                json.dump({"novel": "Lord of the Mysteries", "records": [rec_b, cov_b]}, f)
+
+            def fake_dl(url, dest, **kw):
+                with open(dest, "wb") as df:
+                    df.write(b"OggS" * 64)
+                return dest
+
+            def fake_dur(p):
+                if "head" in p:
+                    return 502.4
+                if "tail" in p:
+                    return 366.3
+                return 868.7
+
+            def fake_concat(h, t, out_p, **kw):
+                with open(out_p, "wb") as df:
+                    df.write(b"OggS" * 128)
+                return True
+
+            def fake_thumb(**kw):
+                with open(kw["output_path"], "wb") as df:
+                    df.write(b"RIFF\x00\x00\x00\x00WEBPVP8 ")
+                return True
+
+            stitched_rec = {
+                "id": "stitched695", "role": "chapter_audio",
+                "original_name": "Lord of the Mysteries - Chapter 695 - Contrast.opus",
+                "chapters": [695], "duration_sec": 868.7,
+            }
+            seen_merged = []
+            fake_hf = types.ModuleType("huggingface_hub")
+            fake_hf.HfApi = lambda token=None: object()
+            with patch.dict(os.environ, {"HF_TOKEN": "hf_dummy"}), \
+                 patch.dict(sys.modules, {"huggingface_hub": fake_hf}), \
+                 patch.object(ra, "_download_hf_asset", side_effect=fake_dl), \
+                 patch.object(ra, "get_audio_duration", side_effect=fake_dur), \
+                 patch.object(ra, "load_all_novel_chapters", return_value=(fake_chapters, {})), \
+                 patch.object(ra, "ensure_novel_assets", return_value={}), \
+                 patch.object(ra, "ensure_novel_font", return_value=None), \
+                 patch.object(ra, "_concat_opus_fragments", side_effect=fake_concat) as mock_cat, \
+                 patch.object(ra, "generate_chapter_thumbnail", side_effect=fake_thumb), \
+                 patch.object(ra, "embed_chapters_into_audio", return_value=True), \
+                 patch.object(ra, "embed_cover_in_audio", return_value=True), \
+                 patch.object(ra, "upload_bundle_to_hf", return_value={"all": [stitched_rec]}), \
+                 patch.object(ra, "_update_remote_indexes", side_effect=lambda api, r, rt, t, f, recs: seen_merged.extend(recs)), \
+                 patch.object(ra, "fetch_hf_db_records", return_value=[{"role": "series_cover"}, {"role": "series_poster"}]):
+                out = ra.merge_collected_records(tmp, target_novel="Lord of the Mysteries")
+            mock_cat.assert_called_once()
+            self.assertEqual(out, {"Lord of the Mysteries": 1})
+            self.assertEqual(len(seen_merged), 1)
+            self.assertEqual(seen_merged[0]["id"], "stitched695")
+
+        # Verify reconstruct_novel stitches Part 7 tail + existing HF Part 8 Ch 303 head
+        with tempfile.TemporaryDirectory() as tmp2:
+            ch303_txt = " ".join(f"klein rookie tingen club tarot token{i}" for i in range(400))  # ~2000 words -> ~816s expected
+            ch_map2 = {
+                302: {"number": 302, "title": "Chapter 302: Clue", "sentences_display": [ch303_txt], "tokens": ra._norm_tokens(ch303_txt), "opening_tokens": ra._norm_tokens(ch303_txt)[:12]},
+                303: {"number": 303, "title": "Chapter 303: Rookie", "sentences_display": [ch303_txt], "tokens": ra._norm_tokens(ch303_txt), "opening_tokens": ra._norm_tokens(ch303_txt)[:12]},
+            }
+            fake_disc2 = {
+                "audio_items": [{
+                    "audio_item": {"id": "p7", "name": "007 - Lord of the Mysteries Chapter 302-303.mp3", "size": 0, "download": "https://dl.example/007.mp3"}
+                }]
+            }
+            existing_303 = [{
+                "role": "chapter_audio",
+                "original_name": "Lord of the Mysteries - Chapter 303 - Rookie.opus",
+                "chapters": [303], "size_mb": 5.20, "direct_url": "https://hf.example/303_p8.dat",
+            }]
+            p7_audit = {
+                "chapter_runs": [
+                    {"chapter": 302, "title": "Chapter 302: Clue", "start": 0.0, "end": 780.0, "confidence": 0.9},
+                    {"chapter": 303, "title": "Chapter 303: Rookie", "start": 780.0, "end": 965.0, "confidence": 0.9},  # 185s head
+                ],
+                "excluded_spans": [], "skipped_chapters": [], "anomalies": [],
+                "needs_manual_review": False, "review_reasons": [],
+            }
+
+            def _dl_mp3(u, d, **kw):
+                with open(d, "wb") as df:
+                    df.write(b"\xff\xfb\x90\x00" * 32)
+
+            def _dl_hf(u, d, **kw):
+                with open(d, "wb") as df:
+                    df.write(b"OggS" * 64)
+                return d
+
+            def _enc(src, keeps, out_opus, **kw):
+                with open(out_opus, "wb") as df:
+                    df.write(b"OggS" * 64)
+                return True
+
+            def _dur(p):
+                if ".hf_prev_ch_303" in p:
+                    return 624.1
+                if ".cur_frag_ch_303" in p:
+                    return 185.0
+                if ".stitched_ch_303" in p or "Chapter 303" in p:
+                    return 809.1
+                return 965.0
+
+            concat_orders = []
+            def _cat(h, t, o, **kw):
+                concat_orders.append((os.path.basename(h), os.path.basename(t)))
+                with open(o, "wb") as df:
+                    df.write(b"OggS" * 128)
+                return True
+
+            def _th(**kw):
+                with open(kw["output_path"], "wb") as df:
+                    df.write(b"RIFF\x00\x00\x00\x00WEBPVP8 ")
+                return True
+
+            with patch.dict(os.environ, {"HF_TOKEN": "hf_dummy"}), \
+                 patch.object(ra, "load_all_novel_chapters", return_value=(ch_map2, fake_disc2)), \
+                 patch.object(ra, "ensure_novel_assets", return_value={}), \
+                 patch.object(ra, "ensure_novel_font", return_value=None), \
+                 patch.object(ra, "fetch_hf_db_records", return_value=existing_303), \
+                 patch.object(ra, "_stream_download_with_retry", side_effect=_dl_mp3), \
+                 patch.object(ra, "_download_hf_asset", side_effect=_dl_hf), \
+                 patch.object(ra, "get_audio_duration", side_effect=_dur), \
+                 patch.object(ra, "detect_audio_silences", return_value=[]), \
+                 patch.object(ra, "transcribe_audio_cached", return_value=[]), \
+                 patch.object(ra, "detect_whisper_silence_gaps", return_value=([], [])), \
+                 patch.object(ra, "align_and_audit_segments", return_value=p7_audit), \
+                 patch.object(ra, "_reencode_keep_intervals_to_opus", side_effect=_enc), \
+                 patch.object(ra, "_concat_opus_fragments", side_effect=_cat), \
+                 patch.object(ra, "generate_chapter_thumbnail", side_effect=_th), \
+                 patch.object(ra, "embed_chapters_into_audio", return_value=True), \
+                 patch.object(ra, "embed_cover_in_audio", return_value=True), \
+                 patch.object(ra, "upload_bundles_batch_to_hf", return_value=[{"id": "c302"}, {"id": "c303"}]) as mock_b2:
+                rep2 = ra.reconstruct_novel(
+                    novel_name="Lord of the Mysteries", parts_filter="7",
+                    upload_hf=True, defer_index=True, work_dir=tmp2, split_chapters=True,
+                )
+            self.assertEqual(concat_orders, [(".cur_frag_ch_303.opus", ".hf_prev_ch_303.opus")])
+            self.assertEqual([b["chapter_range"] for b in mock_b2.call_args.kwargs["bundles"]], ["302", "303"])
+            self.assertEqual(mock_b2.call_args.kwargs["bundles"][1]["extra_meta"]["duration_sec"], 809.1)
+
+    def test_sync_split_operations_and_stall_fallback(self):
+        import trigger_novels_stream_sync as sync_cli
+
+        calls = []
+        def fake_trigger(**kw):
+            calls.append(kw["operations"])
+            return {"ok": True, "ops": kw["operations"]}
+
+        with patch.object(sync_cli, "trigger_and_wait_sync", side_effect=fake_trigger):
+            res = sync_cli.sync_novels_individually(
+                api_key="test-key",
+                novel_ids=["lord-of-the-mysteries"],
+                operations=["audiobook_metadata", "new_chapter_detect", "covers"],
+                split_operations=True,
+                stall_timeout_sec=90.0,
+                sync_fallback=True,
+            )
+        self.assertEqual(len(res), 3)
+        self.assertEqual(calls, [["audiobook_metadata"], ["new_chapter_detect"], ["covers"]])
+
+        # Verify stalled running job triggers async=False fallback
+        reqs = []
+        def fake_api(url, api_key, method="GET", payload=None, timeout=30):
+            reqs.append((method, url, payload))
+            if url.endswith("/api/ext/novels"):
+                return {"novels": [{"id": "lord-of-the-mysteries"}]}
+            if method == "POST" and payload.get("async") is True:
+                return {"ok": True, "accepted": True, "jobId": "job_stall", "statusUrl": "/api/ext/sync/job_stall"}
+            if method == "GET":
+                return {"ok": True, "job": {"id": "job_stall", "status": "running", "processedNovels": 0, "totalNovels": 1}}
+            return {"ok": True, "syncCompleted": True}
+
+        t_vals = iter([0.0, 0.1, 1.0, 5.0])
+        with patch.object(sync_cli, "_api_request", side_effect=fake_api), \
+             patch("trigger_novels_stream_sync.time.monotonic", side_effect=lambda: next(t_vals, 5.0)), \
+             patch("trigger_novels_stream_sync.time.sleep", return_value=None):
+            out = sync_cli.trigger_and_wait_sync(
+                api_key="test-key",
+                novel_ids=["lord-of-the-mysteries"],
+                operations=["audiobook_metadata"],
+                stall_timeout_sec=2.0,
+                sync_fallback=True,
+            )
+        self.assertTrue(out["syncCompleted"])
+        self.assertEqual(reqs[-1][2]["async"], False)
+
 
 if __name__ == "__main__":
     unittest.main()

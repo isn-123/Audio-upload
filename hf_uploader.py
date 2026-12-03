@@ -615,6 +615,7 @@ def _build_bundle_entries(
     folder: str = "",
     repo_id: str = "ausable14/DB",
     worker_url: str = "https://dl.e-ux.workers.dev",
+    extra_meta: dict = None,
 ) -> tuple[dict, list, list]:
     """Builds disguised HF CommitOperationAdd ops + db records for one chapter/release bundle."""
     items = []
@@ -667,6 +668,10 @@ def _build_bundle_entries(
                 "chapters_count": end_ch - start_ch + 1,
                 "chapters": list(range(start_ch, end_ch + 1)),
             })
+        if role == "audio" and isinstance(extra_meta, dict):
+            for mk, mv in extra_meta.items():
+                if mv is not None and mk not in rec:
+                    rec[mk] = mv
         records_by_role[role] = rec
         new_records.append(rec)
 
@@ -720,6 +725,7 @@ def upload_bundles_batch_to_hf(
             folder=folder,
             repo_id=repo_id,
             worker_url=worker_url,
+            extra_meta=b.get("extra_meta"),
         )
         all_records.extend(recs)
         for role, orig_name, fpath, remote_path, file_mb in entries:
@@ -764,6 +770,7 @@ def upload_bundle_to_hf(
     package_as_zip: bool = False,
     extra_files: list = None,
     defer_index: bool = False,
+    extra_meta: dict = None,
 ) -> dict:
     """
     Uploads the complete audio release bundle to Hugging Face dataset repo in a single
@@ -908,6 +915,7 @@ def upload_bundle_to_hf(
         folder=folder,
         repo_id=repo_id,
         worker_url=worker_url,
+        extra_meta=extra_meta,
     )
 
     print(f"\n[HF] Uploading audio bundle ({len(file_entries)} files) to '{repo_id}/{folder}':", flush=True)

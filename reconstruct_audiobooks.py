@@ -1190,7 +1190,176 @@ def _reencode_keep_intervals_to_opus(
                 os.remove(fc_script)
             except Exception:
                 pass
+    return (True if os.path.exists(out_opus) and os.path.getsize(out_opus) > 1024 else False) if res.returncode == 0 else False
+
+
+def _expected_chapter_duration_sec(ch_data: dict | None) -> float:
+    toks = (ch_data or {}).get("tokens") or []
+    if len(toks) >= 20:
+        return max(60.0, len(toks) / 2.45)
+    return 600.0
+
+
+def _estimate_record_duration_sec(rec: dict | None) -> float:
+    if not isinstance(rec, dict):
+        return 0.0
+    if rec.get("duration_sec"):
+        try:
+            return float(rec["duration_sec"])
+        except Exception:
+            pass
+    sz = rec.get("size_mb")
+    if sz is not None:
+        try:
+            return max(10.0, (float(sz) - 0.14) * 122.0)
+        except Exception:
+            pass
+    return 0.0
+
+
+def _should_stitch_boundary_pair(dur_a: float, dur_b: float, exp_dur: float) -> bool:
+    if min(dur_a, dur_b) < 20.0:
+        return False
+    exp = max(60.0, float(exp_dur or 600.0))
+    return min(dur_a, dur_b) < 0.78 * exp and max(dur_a, dur_b) < 0.92 * exp and (dur_a + dur_b) <= 1.38 * exp
+
+
+def _concat_opus_fragments(
+    head_opus: str,
+    tail_opus: str,
+    out_opus: str,
+    bitrate: int = 64,
+    sample_rate: int = 48000,
+) -> bool:
+    os.makedirs(os.path.dirname(os.path.abspath(out_opus)) or ".", exist_ok=True)
+    fc = (
+        f"[0:a]aformat=sample_rates={sample_rate}:channel_layouts=mono[a0];"
+        f"[1:a]aformat=sample_rates={sample_rate}:channel_layouts=mono[a1];"
+        f"[a0][a1]acrossfade=d=0.025:c1=tri:c2=tri[aout]"
+    )
+    cmd = [
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "warning",
+        "-i", head_opus, "-i", tail_opus,
+        "-filter_complex", fc,
+        "-map", "[aout]",
+        "-c:a", "libopus", "-b:a", f"{bitrate}k", "-vbr", "on", "-application", "audio", "-compression_level", "5",
+        out_opus,
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True)
     return res.returncode == 0 and os.path.exists(out_opus) and os.path.getsize(out_opus) > 1024
+
+
+def _download_hf_asset(
+    remote_path_or_url: str,
+    dest_path: str,
+    repo_id: str = "ausable14/DB",
+    token: str = None,
+) -> str:
+    os.makedirs(os.path.dirname(os.path.abspath(dest_path)) or ".", exist_ok=True)
+    target = str(remote_path_or_url or "").strip()
+    if target.startswith("http"):
+        req_url = urllib.parse.quote(target, safe=":/?&=%")
+        headers = {"User-Agent": "Mozilla/5.0"}
+        if token and "huggingface.co" in req_url:
+            headers["Authorization"] = f"Bearer {token}"
+        req = urllib.request.Request(req_url, headers=headers)
+        with urllib.request.urlopen(req, timeout=120) as resp, open(dest_path, "wb") as out:
+            shutil.copyfileobj(resp, out, length=1024 * 1024)
+        return dest_path
+
+    from huggingface_hub import hf_hub_download
+    local_dl = hf_hub_download(repo_id=repo_id, filename=target, repo_type="dataset", token=token)
+    shutil.copy2(local_dl, dest_path)
+    return dest_path
+
+
+def _build_complete_chapter_bundle(
+    *,
+    novel_name: str,
+    author: str,
+    ch_num: int,
+    ch_title: str,
+    ch_data: dict | None,
+    out_dir: str,
+    opus_path: str = None,
+    src_mp3: str = None,
+    slice_intervals: list[tuple[float, float]] = None,
+    whisper_segments: list[dict] = None,
+    raw_run: dict = None,
+    source_part: int = None,
+    bitrate: int = 64,
+    err_label: str = "",
+) -> dict:
+    """Builds or wraps an Opus file into a complete chapter bundle with timeline, subs, cover, and tags."""
+    stem, clean_sub, display_t = _build_chapter_stem_and_title(novel_name, ch_num, ch_title)
+    os.makedirs(out_dir, exist_ok=True)
+    out_opus = os.path.join(out_dir, f"{stem}.opus")
+    out_cover = os.path.join(out_dir, f"{stem}_cover.webp")
+    out_tl = os.path.join(out_dir, f"{stem}_timeline.json")
+    out_sub_json = os.path.join(out_dir, f"{stem}_subtitles.json")
+    out_srt = os.path.join(out_dir, f"{stem}_subtitles.srt")
+    out_lrc = os.path.join(out_dir, f"{stem}_subtitles.lrc")
+
+    if opus_path:
+        if os.path.abspath(opus_path) != os.path.abspath(out_opus):
+            shutil.copy2(opus_path, out_opus)
+        est_dur = get_audio_duration(out_opus) or 0.5
+        subs_run = {"chapter": ch_num, "title": display_t, "start": 0.0, "end": est_dur}
+        subs_keep = None
+        subs_whisper = []
+    else:
+        keeps = slice_intervals or []
+        if not _reencode_keep_intervals_to_opus(src_mp3, keeps, out_opus, bitrate=bitrate):
+            raise RuntimeError(f"Opus encoding failed for {err_label or stem}")
+        est_dur = max(0.5, sum(b - a for a, b in keeps) - 0.025 * max(0, len(keeps) - 1)) if keeps else (get_audio_duration(out_opus) or 0.5)
+        subs_run = raw_run or {"chapter": ch_num, "title": display_t, "start": 0.0, "end": est_dur}
+        subs_keep = keeps
+        subs_whisper = whisper_segments or []
+
+    tl_entries = [{"number": ch_num, "title": clean_sub, "display_name": display_t, "start": 0.0, "end": round(est_dur, 3)}]
+    ch_map_sub = {ch_num: ch_data} if ch_data else {}
+    subs_data = build_aligned_subtitles_from_runs([subs_run], ch_map_sub, subs_whisper, subs_keep)
+
+    with open(out_tl, "w", encoding="utf-8") as f:
+        json.dump(tl_entries, f, indent=2, ensure_ascii=False)
+    with open(out_sub_json, "w", encoding="utf-8") as f:
+        json.dump(subs_data, f, indent=2, ensure_ascii=False)
+    generate_srt_from_subtitles(subs_data, out_srt)
+    lrc_txt = generate_lrc_from_subtitles(subs_data, out_lrc)
+
+    generate_chapter_thumbnail(
+        series_title=novel_name,
+        chapter_title=display_t,
+        chapter_number=str(ch_num),
+        author=author,
+        output_path=out_cover,
+        cache_dir=out_dir,
+        input_dir="novel",
+    )
+    embed_chapters_into_audio(out_opus, tl_entries, series_title=novel_name, compilation_title=display_t, author=author)
+    embed_cover_in_audio(
+        audio_path=out_opus,
+        cover_path=out_cover,
+        title=f"{novel_name} - {display_t}",
+        artist=author,
+        album=novel_name,
+        track=str(ch_num),
+        lyrics_lrc=lrc_txt[:65000] if lrc_txt else "",
+    )
+    extra_meta = {"duration_sec": round(est_dur, 2)}
+    if source_part is not None:
+        extra_meta["source_part"] = int(source_part)
+    return {
+        "audio_path": out_opus,
+        "cover_path": out_cover,
+        "subtitles_path": out_sub_json,
+        "timeline_path": out_tl,
+        "srt_path": out_srt,
+        "lrc_path": out_lrc,
+        "chapter_range": str(ch_num),
+        "series_title": novel_name,
+        "extra_meta": extra_meta,
+    }
 
 
 def _stream_download_with_retry(url: str, dest_path: str, expected_size: int = None, retries: int = 4) -> None:
@@ -1295,6 +1464,7 @@ def reconstruct_novel(
     }
     covered_ch_set = set()
     single_covered_ch_set = set()
+    single_ch_meta: dict[int, dict] = {}
     for r in existing_records:
         orig_r = str(r.get("original_name", "")).lower()
         if orig_r.endswith((".opus", ".mp3")):
@@ -1302,13 +1472,16 @@ def reconstruct_novel(
             if isinstance(chs, list) and chs:
                 covered_ch_set.update(chs)
                 if len(chs) == 1:
-                    single_covered_ch_set.update(chs)
+                    c0 = int(chs[0])
+                    single_covered_ch_set.add(c0)
+                    single_ch_meta[c0] = dict(r)
             else:
                 _, s_c, e_c = _extract_part_and_range(orig_r)
                 if s_c is not None and e_c is not None:
                     covered_ch_set.update(range(s_c, e_c + 1))
                     if s_c == e_c:
                         single_covered_ch_set.add(s_c)
+                        single_ch_meta[s_c] = dict(r)
 
     ngram_index = build_chapter_ngram_index(chapters)
 
@@ -1360,6 +1533,8 @@ def reconstruct_novel(
         generate_markdown_audit_report(audit_report, os.path.splitext(audit_json_path)[0] + ".md")
 
     collected_hf_records = []
+    boundary_cache_dir = os.path.join(work_dir, "boundary_cache")
+    os.makedirs(boundary_cache_dir, exist_ok=True)
     precomputed_audits = _load_cached_part_audits(from_audit)
     if precomputed_audits:
         print(f"[⚡] Loaded cached alignments for {len(precomputed_audits)} part(s): {sorted(precomputed_audits.keys())}", flush=True)
@@ -1539,32 +1714,112 @@ def reconstruct_novel(
 
         part_bundles = []
         if split_chapters:
-            for r in runs:
+            for r_idx, r in enumerate(runs):
                 ch_num = int(r["chapter"])
-                if not force_existing and ch_num in single_covered_ch_set:
-                    print(f"  [→] Chapter {ch_num} already stored individually on HF; skipping.", flush=True)
-                    continue
+                is_boundary = (r_idx == 0 or r_idx == len(runs) - 1)
                 ch_keep = _intersect_intervals(r["start"], r["end"], keep_intervals)
                 if not ch_keep:
                     continue
-                stem, clean_sub, display_t = _build_chapter_stem_and_title(novel_name, ch_num, r.get("title"))
-                est_dur = max(0.5, sum(b - a for a, b in ch_keep) - 0.025 * max(0, len(ch_keep) - 1))
-                ch_timeline = [{"number": ch_num, "title": clean_sub, "display_name": display_t, "start": 0.0, "end": round(est_dur, 3)}]
-                ch_subs = build_aligned_subtitles_from_runs([r], chapters, w_segs, ch_keep)
-                part_bundles.append(
-                    _build_and_embed_bundle(
-                        stem=stem,
-                        slice_intervals=ch_keep,
-                        tl_entries=ch_timeline,
-                        subs_data=ch_subs,
-                        cover_title=display_t,
-                        cover_num=str(ch_num),
-                        track_title=f"{novel_name} - {display_t}",
-                        comp_title=display_t,
-                        chapter_range=str(ch_num),
-                        err_label=f"{raw_name} Chapter {ch_num}",
+                cur_est_dur = max(0.5, sum(b - a for a, b in ch_keep) - 0.025 * max(0, len(ch_keep) - 1))
+                exp_dur = _expected_chapter_duration_sec(chapters.get(ch_num))
+
+                stitched_opus = None
+                if not force_existing and ch_num in single_covered_ch_set:
+                    prev_meta = single_ch_meta.get(ch_num)
+                    prev_est_dur = _estimate_record_duration_sec(prev_meta)
+                    can_try_stitch = (
+                        is_boundary
+                        and prev_meta is not None
+                        and cur_est_dur >= 20.0
+                        and prev_est_dur < 0.90 * exp_dur
                     )
+                    if not can_try_stitch:
+                        print(f"  [→] Chapter {ch_num} already stored individually on HF; skipping.", flush=True)
+                        continue
+
+                    prev_opus_path = prev_meta.get("_local_opus")
+                    if not prev_opus_path or not os.path.exists(prev_opus_path):
+                        prev_src = prev_meta.get("direct_url") or prev_meta.get("path")
+                        if prev_src:
+                            prev_opus_path = os.path.join(part_dir, f".hf_prev_ch_{ch_num}.opus")
+                            try:
+                                _download_hf_asset(prev_src, prev_opus_path, repo_id=repo_id, token=token)
+                            except Exception as dl_e:
+                                print(f"  [!] Could not fetch partial Chapter {ch_num} from HF ({dl_e}); skipping.", flush=True)
+                                continue
+                    if not prev_opus_path or not os.path.exists(prev_opus_path):
+                        continue
+
+                    prev_exact_dur = get_audio_duration(prev_opus_path) or prev_est_dur
+                    if _should_stitch_boundary_pair(prev_exact_dur, cur_est_dur, exp_dur):
+                        cur_frag = os.path.join(part_dir, f".cur_frag_ch_{ch_num}.opus")
+                        if not _reencode_keep_intervals_to_opus(local_mp3, ch_keep, cur_frag, bitrate=64):
+                            raise RuntimeError(f"Opus encoding failed for {raw_name} Chapter {ch_num}")
+                        temp_opus_files.append(cur_frag)
+                        cur_exact_dur = get_audio_duration(cur_frag) or cur_est_dur
+                        if not _should_stitch_boundary_pair(prev_exact_dur, cur_exact_dur, exp_dur):
+                            print(f"  [→] Chapter {ch_num} pair ({prev_exact_dur:.1f}s + {cur_exact_dur:.1f}s vs exp {exp_dur:.1f}s) not split; skipping.", flush=True)
+                            continue
+                        prev_part = prev_meta.get("source_part")
+                        if prev_part is not None:
+                            head_is_prev = int(prev_part) < int(part_num)
+                        elif r_idx == 0 and len(runs) > 1:
+                            head_is_prev = True
+                        elif r_idx == len(runs) - 1 and len(runs) > 1:
+                            head_is_prev = False
+                        else:
+                            head_is_prev = (nom_start is not None and ch_num <= nom_start)
+                        head_p = prev_opus_path if head_is_prev else cur_frag
+                        tail_p = cur_frag if head_is_prev else prev_opus_path
+                        stitched_out = os.path.join(part_dir, f".stitched_ch_{ch_num}.opus")
+                        if not _concat_opus_fragments(head_p, tail_p, stitched_out, bitrate=64):
+                            raise RuntimeError(f"Failed stitching split Chapter {ch_num}")
+                        temp_opus_files.append(stitched_out)
+                        stitched_opus = stitched_out
+                        print(
+                            f"  [⇄] Stitched split Chapter {ch_num}: "
+                            f"{'prev' if head_is_prev else 'cur'}({prev_exact_dur:.1f}s) + {'cur' if head_is_prev else 'prev'}({cur_exact_dur:.1f}s)",
+                            flush=True,
+                        )
+                    elif prev_exact_dur < 0.45 * cur_est_dur and cur_est_dur >= 0.80 * exp_dur:
+                        print(f"  [↻] Replacing undersized HF Chapter {ch_num} ({prev_exact_dur:.1f}s) with full slice ({cur_est_dur:.1f}s).", flush=True)
+                    else:
+                        print(f"  [→] Chapter {ch_num} already stored cleanly on HF ({prev_exact_dur:.1f}s); skipping.", flush=True)
+                        continue
+
+                bundle = _build_complete_chapter_bundle(
+                    novel_name=novel_name,
+                    author=info.get("author", ""),
+                    ch_num=ch_num,
+                    ch_title=r.get("title"),
+                    ch_data=chapters.get(ch_num),
+                    out_dir=part_dir,
+                    opus_path=stitched_opus,
+                    src_mp3=None if stitched_opus else local_mp3,
+                    slice_intervals=None if stitched_opus else ch_keep,
+                    whisper_segments=w_segs,
+                    raw_run=r,
+                    source_part=part_num,
+                    bitrate=64,
+                    err_label=f"{raw_name} Chapter {ch_num}",
                 )
+                temp_opus_files.append(bundle["audio_path"])
+                part_bundles.append(bundle)
+
+                # Cache boundary chapter state within slice before temp files are cleaned
+                b_dur = (bundle.get("extra_meta") or {}).get("duration_sec", cur_est_dur)
+                local_b_cache = None
+                if is_boundary and b_dur < 0.92 * exp_dur:
+                    local_b_cache = os.path.join(boundary_cache_dir, f"ch_{ch_num}.opus")
+                    shutil.copy2(bundle["audio_path"], local_b_cache)
+                single_covered_ch_set.add(ch_num)
+                single_ch_meta[ch_num] = {
+                    "chapters": [ch_num],
+                    "original_name": os.path.basename(bundle["audio_path"]),
+                    "source_part": part_num,
+                    "duration_sec": b_dur,
+                    "_local_opus": local_b_cache,
+                }
             part_summary["chapters_split"] = True
             part_summary["chapter_files_generated"] = len(part_bundles)
         else:
@@ -1615,10 +1870,11 @@ def reconstruct_novel(
                     chapter_range=b0["chapter_range"],
                     package_as_zip=False,
                     defer_index=defer_index,
+                    extra_meta=b0.get("extra_meta"),
                 )
-                collected_hf_records.extend(res_map.get("all", []))
+                new_recs = res_map.get("all", [])
             else:
-                recs = upload_bundles_batch_to_hf(
+                new_recs = upload_bundles_batch_to_hf(
                     bundles=part_bundles,
                     repo_id=repo_id,
                     token=token,
@@ -1626,7 +1882,20 @@ def reconstruct_novel(
                     series_title=novel_name,
                     defer_index=defer_index,
                 )
-                collected_hf_records.extend(recs)
+            for nrec in new_recs:
+                rep_i = next(
+                    (
+                        i
+                        for i, r in enumerate(collected_hf_records)
+                        if (nrec.get("id") and r.get("id") == nrec["id"])
+                        or (nrec.get("original_name") and r.get("original_name") == nrec["original_name"] and r.get("role") == nrec.get("role"))
+                    ),
+                    None,
+                )
+                if rep_i is not None:
+                    collected_hf_records[rep_i] = nrec
+                else:
+                    collected_hf_records.append(nrec)
 
         # Clean large MP3/Opus files between parts to save disk space and checkpoint immediately
         for fp in (local_mp3, *temp_opus_files):
@@ -1674,7 +1943,212 @@ def generate_markdown_audit_report(audit_report: dict, out_md_path: str) -> str:
     return out_md_path
 
 
-def merge_collected_records(records_dir: str, repo_id: str = "ausable14/DB", target_novel: str = None) -> dict:
+def _bundle_stem_from_record(rec: dict) -> str:
+    orig = str((rec or {}).get("original_name") or "")
+    return re.sub(r"\.(?:opus|mp3|m4a)$", "", orig, flags=re.I)
+
+
+def _record_belongs_to_stem(rec: dict, stem: str, audio_orig_name: str) -> bool:
+    orig = str((rec or {}).get("original_name") or "")
+    if not orig or not stem:
+        return False
+    return orig == audio_orig_name or orig.startswith(stem + "_")
+
+
+def _resolve_cross_slice_boundary_duplicates(
+    novel_name: str,
+    recs: list[dict],
+    repo_id: str,
+    token: str,
+    chapters_zip: str = None,
+) -> list[dict]:
+    """
+    Deduplicates and stitches single-chapter audio bundles that collided across parallel
+    matrix slices (e.g., Part 9 tail + Part 10 head sharing a split boundary chapter).
+    """
+    by_ch = defaultdict(list)
+    for r in recs:
+        if isinstance(r, dict) and r.get("role") == "chapter_audio":
+            chs = r.get("chapters") or []
+            if len(chs) == 1:
+                by_ch[int(chs[0])].append(r)
+
+    dup_chs = {ch: lst for ch, lst in by_ch.items() if len(lst) > 1}
+    if not dup_chs:
+        return recs
+
+    chapters = None
+    info = get_novel_info(novel_name)
+    out_recs = list(recs)
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        for ch_num, cand_list in sorted(dup_chs.items()):
+            ordered = sorted(
+                cand_list,
+                key=lambda x: (
+                    int(x["source_part"]) if x.get("source_part") is not None else 0,
+                    str(x.get("uploaded_at") or ""),
+                ),
+            )
+            winner_records = None
+            winner_old_audio = None
+
+            if len(ordered) >= 2:
+                head_rec = ordered[0]
+                tail_rec = ordered[-1]
+                p_h = head_rec.get("source_part")
+                p_t = tail_rec.get("source_part")
+                if p_h is not None and p_t is not None and int(p_h) < int(p_t):
+                    h_path = os.path.join(tmpdir, f"ch_{ch_num}_head.opus")
+                    t_path = os.path.join(tmpdir, f"ch_{ch_num}_tail.opus")
+                    try:
+                        _download_hf_asset(head_rec.get("direct_url") or head_rec.get("path"), h_path, repo_id=repo_id, token=token)
+                        _download_hf_asset(tail_rec.get("direct_url") or tail_rec.get("path"), t_path, repo_id=repo_id, token=token)
+                        dur_h = get_audio_duration(h_path) or _estimate_record_duration_sec(head_rec)
+                        dur_t = get_audio_duration(t_path) or _estimate_record_duration_sec(tail_rec)
+                        if chapters is None:
+                            chapters, _ = load_all_novel_chapters(novel_name, chapters_zip=chapters_zip, cache_dir=tmpdir)
+                            ensure_novel_assets(novel_name, target_dir="./novel")
+                            ensure_novel_font(novel_name, target_dir="./fonts")
+                        ch_data = chapters.get(ch_num)
+                        exp_dur = _expected_chapter_duration_sec(ch_data)
+                        if _should_stitch_boundary_pair(dur_h, dur_t, exp_dur):
+                            stitched_p = os.path.join(tmpdir, f"ch_{ch_num}_stitched.opus")
+                            if _concat_opus_fragments(h_path, t_path, stitched_p, bitrate=64):
+                                bundle = _build_complete_chapter_bundle(
+                                    novel_name=novel_name,
+                                    author=info.get("author", ""),
+                                    ch_num=ch_num,
+                                    ch_title=(ch_data or {}).get("title") or f"Chapter {ch_num}",
+                                    ch_data=ch_data,
+                                    out_dir=os.path.join(tmpdir, f"bundle_{ch_num}"),
+                                    opus_path=stitched_p,
+                                    source_part=int(p_t),
+                                    bitrate=64,
+                                    err_label=f"{novel_name} Chapter {ch_num}",
+                                )
+                                res_map = upload_bundle_to_hf(
+                                    audio_path=bundle["audio_path"],
+                                    cover_path=bundle["cover_path"],
+                                    subtitles_path=bundle["subtitles_path"],
+                                    timeline_path=bundle["timeline_path"],
+                                    srt_path=bundle["srt_path"],
+                                    lrc_path=bundle["lrc_path"],
+                                    repo_id=repo_id,
+                                    token=token,
+                                    path_in_repo=novel_name,
+                                    series_title=novel_name,
+                                    chapter_range=str(ch_num),
+                                    package_as_zip=False,
+                                    defer_index=True,
+                                    extra_meta=bundle.get("extra_meta"),
+                                )
+                                winner_records = res_map.get("all", [])
+                                print(
+                                    f"[⇄] [Merge] Stitched cross-slice Chapter {ch_num} "
+                                    f"(Part {p_h} {dur_h:.1f}s + Part {p_t} {dur_t:.1f}s)",
+                                    flush=True,
+                                )
+                    except Exception as st_e:
+                        print(f"[!] Cross-slice stitch failed for Ch {ch_num}: {st_e}", flush=True)
+
+            if winner_records is None:
+                best_rec = max(ordered, key=lambda r: (_estimate_record_duration_sec(r), float(r.get("size_mb") or 0.0)))
+                winner_old_audio = best_rec
+
+            # Strip all duplicate records for this chapter stem, then re-insert winner
+            stems = {(_bundle_stem_from_record(r), str(r.get("original_name") or "")) for r in cand_list}
+            if winner_records is not None:
+                out_recs = [
+                    r for r in out_recs
+                    if not any(_record_belongs_to_stem(r, st, a_orig) for st, a_orig in stems)
+                ]
+                out_recs.extend(winner_records)
+            else:
+                kept_ids = {winner_old_audio.get("id")}
+                w_stem = _bundle_stem_from_record(winner_old_audio)
+                w_orig = str(winner_old_audio.get("original_name") or "")
+                filtered = []
+                seen_best_roles = set()
+                for r in out_recs:
+                    if not any(_record_belongs_to_stem(r, st, a_orig) for st, a_orig in stems):
+                        filtered.append(r)
+                    elif r.get("id") in kept_ids or (
+                        _record_belongs_to_stem(r, w_stem, w_orig) and r.get("uploaded_at") == winner_old_audio.get("uploaded_at")
+                    ):
+                        rk = (r.get("role"), r.get("original_name"))
+                        if rk not in seen_best_roles:
+                            seen_best_roles.add(rk)
+                            filtered.append(r)
+                out_recs = filtered
+    return out_recs
+
+
+def repair_split_chapter_on_hf(
+    novel_name: str,
+    chapter_num: int,
+    head_path_in_repo: str,
+    tail_path_in_repo: str,
+    repo_id: str = "ausable14/DB",
+    chapters_zip: str = None,
+    work_dir: str = None,
+) -> list[dict]:
+    """Downloads two split HF .dat Opus fragments, stitches head + tail, and updates db.json."""
+    token = os.getenv("HF_TOKEN")
+    if not token:
+        raise ValueError("HF_TOKEN is required to repair HF split chapters.")
+
+    work_dir = work_dir or tempfile.mkdtemp(prefix=f"repair_ch_{chapter_num}_")
+    os.makedirs(work_dir, exist_ok=True)
+    chapters, _ = load_all_novel_chapters(novel_name, chapters_zip=chapters_zip, cache_dir=work_dir)
+    info = get_novel_info(novel_name)
+    ensure_novel_assets(novel_name, target_dir="./novel")
+    ensure_novel_font(novel_name, target_dir="./fonts")
+
+    head_local = os.path.join(work_dir, f"ch_{chapter_num}_head.opus")
+    tail_local = os.path.join(work_dir, f"ch_{chapter_num}_tail.opus")
+    stitched_local = os.path.join(work_dir, f"ch_{chapter_num}_stitched.opus")
+    _download_hf_asset(head_path_in_repo, head_local, repo_id=repo_id, token=token)
+    _download_hf_asset(tail_path_in_repo, tail_local, repo_id=repo_id, token=token)
+
+    dur_h = get_audio_duration(head_local) or 0.0
+    dur_t = get_audio_duration(tail_local) or 0.0
+    print(f"[⇄] Stitching HF Chapter {chapter_num}: {head_path_in_repo} ({dur_h:.2f}s) + {tail_path_in_repo} ({dur_t:.2f}s)", flush=True)
+    if not _concat_opus_fragments(head_local, tail_local, stitched_local, bitrate=64):
+        raise RuntimeError(f"Failed stitching HF blobs for {novel_name} Chapter {chapter_num}")
+
+    ch_data = chapters.get(int(chapter_num))
+    bundle = _build_complete_chapter_bundle(
+        novel_name=novel_name,
+        author=info.get("author", ""),
+        ch_num=int(chapter_num),
+        ch_title=(ch_data or {}).get("title") or f"Chapter {chapter_num}",
+        ch_data=ch_data,
+        out_dir=work_dir,
+        opus_path=stitched_local,
+        bitrate=64,
+        err_label=f"{novel_name} Chapter {chapter_num}",
+    )
+    res_map = upload_bundle_to_hf(
+        audio_path=bundle["audio_path"],
+        cover_path=bundle["cover_path"],
+        subtitles_path=bundle["subtitles_path"],
+        timeline_path=bundle["timeline_path"],
+        srt_path=bundle["srt_path"],
+        lrc_path=bundle["lrc_path"],
+        repo_id=repo_id,
+        token=token,
+        path_in_repo=novel_name,
+        series_title=novel_name,
+        chapter_range=str(chapter_num),
+        package_as_zip=False,
+        defer_index=False,
+        extra_meta=bundle.get("extra_meta"),
+    )
+    return res_map.get("all", [])
+
+
+def merge_collected_records(records_dir: str, repo_id: str = "ausable14/DB", target_novel: str = None, chapters_zip: str = None) -> dict:
     """
     Atomically merges all `records_*.json` files emitted by parallel matrix slices into
     Hugging Face `<Novel>/db.json` + `manifest.json`, and uploads series cover/poster assets.
@@ -1709,6 +2183,13 @@ def merge_collected_records(records_dir: str, repo_id: str = "ausable14/DB", tar
     for n_name in novels_to_finalize:
         recs = by_novel.get(n_name, [])
         if recs:
+            recs = _resolve_cross_slice_boundary_duplicates(
+                novel_name=n_name,
+                recs=recs,
+                repo_id=repo_id,
+                token=token,
+                chapters_zip=chapters_zip,
+            )
             _update_remote_indexes(api, repo_id, "dataset", token, n_name, recs)
         # Ensure series cover & poster exist in HF index without overwriting valid live .dat IDs
         existing = fetch_hf_db_records(novel_name=n_name, repo_id=repo_id, token=token)
@@ -1740,15 +2221,11 @@ if __name__ == "__main__":
     parser.add_argument("--audit-out", help="Output path for alignment audit JSON")
     parser.add_argument("--work-dir", help="Optional scratch directory for downloaded audio and caches")
     parser.add_argument("--merge-records-dir", help="Merge all deferred records_*.json inside directory to HF")
+    parser.add_argument("--stitch-hf-pair", nargs=4, metavar=("NOVEL", "CHAPTER", "HEAD_PATH", "TAIL_PATH"), help="Stitch two split HF .dat Opus fragments into a single complete chapter release")
     parser.add_argument("--split-chapters", action="store_true", dest="split_chapters", default=True, help="Split aligned audiobooks into individual chapter-by-chapter releases (default)")
     parser.add_argument("--merged", action="store_false", dest="split_chapters", help="Upload a single multi-chapter compilation per part instead of splitting per chapter")
     parser.add_argument("--from-audit", action="append", help="Precomputed audit JSON file(s) or directory to reuse chapter_timeline & excluded_spans without re-running Whisper")
     args = parser.parse_args()
-
-    if args.merge_records_dir:
-        res = merge_collected_records(args.merge_records_dir, repo_id=args.repo, target_novel=args.novel)
-        print(json.dumps(res, indent=2))
-        sys.exit(0)
 
     ch_zip = args.chapters_zip
     if ch_zip and ch_zip.startswith("http"):
@@ -1772,6 +2249,25 @@ if __name__ == "__main__":
         with opener.open(req, timeout=120) as r, open(dl_zip, "wb") as f:
             shutil.copyfileobj(r, f)
         ch_zip = dl_zip
+
+    if args.stitch_hf_pair:
+        st_novel, st_ch, st_head, st_tail = args.stitch_hf_pair
+        st_res = repair_split_chapter_on_hf(
+            novel_name=st_novel,
+            chapter_num=int(st_ch),
+            head_path_in_repo=st_head,
+            tail_path_in_repo=st_tail,
+            repo_id=args.repo,
+            chapters_zip=ch_zip,
+            work_dir=args.work_dir,
+        )
+        print(json.dumps({"repaired": len(st_res), "records": st_res}, indent=2))
+        sys.exit(0)
+
+    if args.merge_records_dir:
+        res = merge_collected_records(args.merge_records_dir, repo_id=args.repo, target_novel=args.novel, chapters_zip=ch_zip)
+        print(json.dumps(res, indent=2))
+        sys.exit(0)
 
     report = reconstruct_novel(
         novel_name=args.novel,

@@ -76,7 +76,10 @@ jobs:
           python3 -u trigger_novels_stream_sync.py \
             --novels reverend-insanity shadow-slave the-authors-pov the-nameless-extra-i-proofread-this-world lord-of-the-mysteries \
             --operations covers novel_metadata audiobook_metadata \
-            --per-novel
+            --per-novel \
+            --split-operations \
+            --stall-timeout 120 \
+            --sync-fallback
           python3 - <<'EOF'
           import json
           from optimize_hf_images import verify_website_images

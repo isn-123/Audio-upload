@@ -54,6 +54,10 @@ on:
         required: false
         type: boolean
         default: true
+      stitch_hf_pairs:
+        description: 'Optional semicolon-separated ch|head_path|tail_path fragments on HF to stitch'
+        required: false
+        default: ''
 
 jobs:
   plan-slices:
@@ -71,7 +75,9 @@ jobs:
           use_kaggle = "${{ github.event.inputs.use_kaggle_gpu || 'true' }}" != "false"
           slices = []
           novels = ["Shadow Slave", "Lord of the Mysteries"] if novel == "both" else [novel]
-          if parts_override:
+          if parts_override.lower() == "sync-only":
+              slices = []
+          elif parts_override:
               for idx, n in enumerate(novels, start=1):
                   slices.append({"runner_id": idx, "novel": n, "parts": parts_override, "slug": f"{n.lower().replace(' ', '-')}-{parts_override}"})
           elif novel == "Shadow Slave":
@@ -97,6 +103,7 @@ jobs:
 
   reconstruct:
     needs: plan-slices
+    if: ${{ needs.plan-slices.outputs.slices != '[]' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -191,7 +198,7 @@ jobs:
 
   finalize-index-and-sync:
     needs: [plan-slices, reconstruct]
-    if: success() && github.event.inputs.audit_only != 'true' && (github.event.inputs.use_kaggle_gpu == 'false' || github.event.inputs.wait_for_kaggle == 'true' || github.event.inputs.attach_kaggle == 'true')
+    if: ${{ !cancelled() && (needs.reconstruct.result == 'success' || needs.reconstruct.result == 'skipped') && github.event.inputs.audit_only != 'true' && (github.event.inputs.use_kaggle_gpu == 'false' || github.event.inputs.wait_for_kaggle == 'true' || github.event.inputs.attach_kaggle == 'true') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -201,21 +208,53 @@ jobs:
           cache: 'pip'
       - name: Install dependencies
         run: |
-          sudo apt-get update && sudo apt-get install -y fonts-dejavu-core
+          sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core
           pip install -r requirements.txt
       - name: Download all slice artifacts
+        if: ${{ needs.reconstruct.result == 'success' }}
         uses: actions/download-artifact@v4
         with:
           path: collected_artifacts
           pattern: reconstruct-*
           merge-multiple: true
 
+      - name: Repair Explicit Split HF Boundary Pairs (If Provided)
+        if: ${{ github.event.inputs.stitch_hf_pairs != '' }}
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_REPO: ausable14/DB
+          INPUT_NOVEL: ${{ github.event.inputs.novel || 'Lord of the Mysteries' }}
+          STITCH_PAIRS: ${{ github.event.inputs.stitch_hf_pairs }}
+          CHAPTERS_ZIP: ${{ github.event.inputs.chapters_zip_url || '' }}
+        run: |
+          python3 - <<'EOF'
+          import os, subprocess
+          novel = os.environ.get("INPUT_NOVEL", "Lord of the Mysteries")
+          pairs = os.environ.get("STITCH_PAIRS", "").strip()
+          ch_zip = os.environ.get("CHAPTERS_ZIP", "").strip()
+          if novel == "both":
+              novel = "Lord of the Mysteries"
+          for entry in pairs.split(";"):
+              entry = entry.strip()
+              if not entry:
+                  continue
+              ch, head_p, tail_p = [p.strip() for p in entry.split("|", 2)]
+              cmd = ["python3", "-u", "reconstruct_audiobooks.py", "--stitch-hf-pair", novel, ch, head_p, tail_p]
+              if ch_zip and novel == "Lord of the Mysteries":
+                  cmd.extend(["--chapters-zip", ch_zip])
+              subprocess.run(cmd, check=True)
+          EOF
       - name: Upload Series Covers & Merge HF db.json + manifest.json Atomically
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_REPO: ausable14/DB
         run: |
-          python3 -u reconstruct_audiobooks.py --merge-records-dir collected_artifacts --novel "${{ github.event.inputs.novel || 'both' }}"
+          mkdir -p collected_artifacts
+          CMD="python3 -u reconstruct_audiobooks.py --merge-records-dir collected_artifacts --novel \"${{ github.event.inputs.novel || 'both' }}\""
+          if [ -n "${{ github.event.inputs.chapters_zip_url }}" ]; then
+            CMD="$CMD --chapters-zip \"${{ github.event.inputs.chapters_zip_url }}\""
+          fi
+          eval $CMD
 
       - name: Trigger NovelsStream Sync & Poll Completion
         if: ${{ github.event.inputs.trigger_sync != 'false' }}
@@ -232,8 +271,11 @@ jobs:
           fi
           python3 -u trigger_novels_stream_sync.py \
             --novels $SYNC_IDS \
-            --operations new_chapter_detect audiobook_metadata covers \
-            --per-novel
+            --operations audiobook_metadata new_chapter_detect covers \
+            --per-novel \
+            --split-operations \
+            --stall-timeout 120 \
+            --sync-fallback
 
       - name: Publish Combined Audit Summary Artifact
         uses: actions/upload-artifact@v4

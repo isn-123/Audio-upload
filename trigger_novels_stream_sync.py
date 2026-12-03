@@ -61,6 +61,8 @@ def trigger_and_wait_sync(
     async_mode: bool = True,
     poll_interval_sec: float = 3.0,
     timeout_sec: float = 600.0,
+    stall_timeout_sec: float = None,
+    sync_fallback: bool = False,
 ) -> dict:
     api_key = (api_key or os.getenv("NOVELS_STREAM_API_KEY") or "").strip()
     if not api_key:
@@ -89,20 +91,41 @@ def trigger_and_wait_sync(
         return start_res
 
     status_url = status_path if status_path.startswith("http") else f"{base}{status_path}"
-    deadline = time.monotonic() + timeout_sec
+    now = time.monotonic()
+    deadline = now + timeout_sec
+    last_progress_at = now
+    last_sig = None
     while True:
         job_res = _api_request(status_url, api_key, timeout=30)
         job_obj = job_res.get("job") if isinstance(job_res.get("job"), dict) else job_res
         status = str(job_obj.get("status") or job_res.get("status") or "").lower()
         processed = job_obj.get("processedNovels") or job_obj.get("processed_novels")
         total = job_obj.get("totalNovels") or job_obj.get("total_novels")
+        sig = (status, processed, total)
+        if sig != last_sig:
+            last_sig = sig
+            last_progress_at = time.monotonic()
         print(f"  [poll] status={status or 'unknown'} processed={processed}/{total}", flush=True)
         if status in ("completed", "done", "success"):
             return job_res
         if status in ("failed", "error", "cancelled"):
             raise RuntimeError(f"NovelsStream sync job {job_id} failed: {json.dumps(job_res)}")
-        if time.monotonic() >= deadline:
-            raise TimeoutError(f"Timed out waiting for sync job {job_id}: last={json.dumps(job_res)}")
+        cur_t = time.monotonic()
+        stalled = (
+            stall_timeout_sec is not None
+            and stall_timeout_sec > 0
+            and (cur_t - last_progress_at) >= stall_timeout_sec
+            and processed in (None, 0)
+        )
+        if cur_t >= deadline or stalled:
+            if sync_fallback and async_mode:
+                print(f"[!] Sync job {job_id} {'stalled' if stalled else 'timed out'}; retrying synchronously (async=false)...", flush=True)
+                sync_payload = {"operations": ops, "async": False}
+                if novel_ids:
+                    sync_payload["novelIds"] = novel_ids
+                return _api_request(f"{base}/api/ext/sync", api_key, method="POST", payload=sync_payload, timeout=95)
+            reason = "stalled without progress" if stalled else "Timed out"
+            raise TimeoutError(f"{reason} waiting for sync job {job_id}: last={json.dumps(job_res)}")
         time.sleep(poll_interval_sec)
 
 
@@ -114,38 +137,56 @@ def sync_novels_individually(
     async_mode: bool = True,
     poll_interval_sec: float = 3.0,
     timeout_sec: float = 600.0,
+    split_operations: bool = False,
+    stall_timeout_sec: float = None,
+    sync_fallback: bool = False,
 ) -> list[dict]:
     """
-    Synchronizes each novel in its own isolated /api/ext/sync job so Cloudflare
-    Workers ctx.waitUntil limits are never exceeded on large multi-novel libraries.
+    Synchronizes each novel in its own isolated /api/ext/sync job (and optionally one
+    operation per job via `split_operations=True`) so Cloudflare Workers ctx.waitUntil
+    and CPU limits are respected on large multi-chapter libraries.
     """
     targets = [n for n in (novel_ids or []) if str(n).strip()]
+    op_batches = [[op] for op in (operations or list(DEFAULT_OPERATIONS))] if split_operations else [operations]
+    extra_kw = {}
+    if stall_timeout_sec is not None:
+        extra_kw["stall_timeout_sec"] = stall_timeout_sec
+    if sync_fallback:
+        extra_kw["sync_fallback"] = True
+
     if not targets:
-        return [
-            trigger_and_wait_sync(
-                site_url=site_url,
-                api_key=api_key,
-                novel_ids=None,
-                operations=operations,
-                async_mode=async_mode,
-                poll_interval_sec=poll_interval_sec,
-                timeout_sec=timeout_sec,
+        results = []
+        for op_batch in op_batches:
+            results.append(
+                trigger_and_wait_sync(
+                    site_url=site_url,
+                    api_key=api_key,
+                    novel_ids=None,
+                    operations=op_batch,
+                    async_mode=async_mode,
+                    poll_interval_sec=poll_interval_sec,
+                    timeout_sec=timeout_sec,
+                    **extra_kw,
+                )
             )
-        ]
+        return results
 
     results = []
     for nid in targets:
-        print(f"\n[Sync] Running isolated sync job for novel '{nid}'...", flush=True)
-        res = trigger_and_wait_sync(
-            site_url=site_url,
-            api_key=api_key,
-            novel_ids=[nid],
-            operations=operations,
-            async_mode=async_mode,
-            poll_interval_sec=poll_interval_sec,
-            timeout_sec=timeout_sec,
-        )
-        results.append(res)
+        for op_batch in op_batches:
+            op_label = f" ops={op_batch}" if op_batch else ""
+            print(f"\n[Sync] Running isolated sync job for novel '{nid}'{op_label}...", flush=True)
+            res = trigger_and_wait_sync(
+                site_url=site_url,
+                api_key=api_key,
+                novel_ids=[nid],
+                operations=op_batch,
+                async_mode=async_mode,
+                poll_interval_sec=poll_interval_sec,
+                timeout_sec=timeout_sec,
+                **extra_kw,
+            )
+            results.append(res)
     return results
 
 
@@ -156,6 +197,9 @@ if __name__ == "__main__":
     parser.add_argument("--operations", nargs="*", default=DEFAULT_OPERATIONS)
     parser.add_argument("--sync", action="store_true", help="Run synchronous sync (async=false).")
     parser.add_argument("--per-novel", action="store_true", help="Dispatch one sync job per novel ID.")
+    parser.add_argument("--split-operations", action="store_true", help="Dispatch one isolated job per operation within each novel.")
+    parser.add_argument("--stall-timeout", type=float, default=None, help="Fail/fallback early if job stays queued/running with 0 processed for N seconds.")
+    parser.add_argument("--sync-fallback", action="store_true", help="If async job stalls or times out, attempt synchronous async=false fallback.")
     parser.add_argument("--list-only", action="store_true")
     parser.add_argument("--timeout", type=float, default=600.0)
     args = parser.parse_args()
@@ -170,7 +214,7 @@ if __name__ == "__main__":
         print(json.dumps(novels, indent=2))
         sys.exit(0)
 
-    if args.per_novel:
+    if args.per_novel or args.split_operations:
         final_res = sync_novels_individually(
             site_url=args.site_url,
             api_key=key,
@@ -178,6 +222,9 @@ if __name__ == "__main__":
             operations=args.operations,
             async_mode=not args.sync,
             timeout_sec=args.timeout,
+            split_operations=args.split_operations,
+            stall_timeout_sec=args.stall_timeout,
+            sync_fallback=args.sync_fallback,
         )
     else:
         final_res = trigger_and_wait_sync(
@@ -187,5 +234,7 @@ if __name__ == "__main__":
             operations=args.operations,
             async_mode=not args.sync,
             timeout_sec=args.timeout,
+            stall_timeout_sec=args.stall_timeout,
+            sync_fallback=args.sync_fallback,
         )
     print(json.dumps(final_res, indent=2))
