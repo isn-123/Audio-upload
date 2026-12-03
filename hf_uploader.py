@@ -1011,14 +1011,119 @@ def upload_series_covers_to_hf(
     return uploaded
 
 
+def purge_novel_chapters_on_hf(
+    novel_name: str,
+    repo_id: str = None,
+    token: str = None,
+    repo_type: str = "dataset",
+    keep_series_assets: bool = True,
+    max_deletes_per_commit: int = 250,
+) -> dict:
+    """
+    Removes all uploaded chapter blobs and chapter records inside `<novel_name>/` on HF
+    while optionally preserving `series_cover`, `series_poster`, `index.html`, and `db.json`.
+    """
+    token = token or os.getenv("HF_TOKEN")
+    repo_id = repo_id or os.getenv("HF_REPO", "ausable14/DB")
+    folder = (novel_name or "").strip().strip("/")
+    if not folder:
+        raise ValueError("novel_name must be a non-empty folder name.")
+    if not token:
+        raise ValueError("HF_TOKEN is required for Hugging Face purge.")
+    if HfApi is None:
+        raise ImportError("huggingface_hub package is not installed.")
+
+    api = HfApi(token=token)
+    db_filename = f"{folder}/db.json"
+    existing_records = []
+    try:
+        db_local = _hf_call_with_backoff(
+            hf_hub_download,
+            repo_id=repo_id,
+            filename=db_filename,
+            repo_type=repo_type,
+            token=token,
+            force_download=True,
+            label="HF dl db.json for purge",
+        )
+        with open(db_local, "r", encoding="utf-8") as f:
+            loaded = json.load(f)
+        if isinstance(loaded, list):
+            existing_records = loaded
+    except Exception:
+        existing_records = []
+
+    kept_records = []
+    kept_paths = {db_filename, f"{folder}/index.html"}
+    if keep_series_assets:
+        for rec in existing_records:
+            if isinstance(rec, dict) and rec.get("role") in ("series_cover", "series_poster"):
+                kept_records.append(rec)
+                if rec.get("path"):
+                    kept_paths.add(rec["path"])
+
+    all_files = _hf_call_with_backoff(api.list_repo_files, repo_id=repo_id, repo_type=repo_type, label="HF list_repo_files")
+    delete_paths = sorted(p for p in all_files if p.startswith(f"{folder}/") and p not in kept_paths)
+
+    tmp_db_path = f"tmp_purge_db_{os.getpid()}_{int(time.time())}.json"
+    try:
+        with open(tmp_db_path, "w", encoding="utf-8") as f:
+            json.dump(kept_records, f, indent=2, ensure_ascii=False)
+        if CommitOperationAdd is not None and callable(getattr(api, "create_commit", None)):
+            _hf_commit_operations(
+                api,
+                repo_id,
+                repo_type,
+                [CommitOperationAdd(path_in_repo=db_filename, path_or_fileobj=tmp_db_path)],
+                f"Clear chapter records in {folder}/db.json (kept {len(kept_records)} series asset(s))",
+            )
+        else:
+            _hf_call_with_backoff(api.upload_file, path_or_fileobj=tmp_db_path, path_in_repo=db_filename, repo_id=repo_id, repo_type=repo_type, label="HF reset db.json")
+    finally:
+        if os.path.exists(tmp_db_path):
+            os.remove(tmp_db_path)
+
+    commits = 0
+    chunk_sz = max(1, int(max_deletes_per_commit or 250))
+    if delete_paths:
+        if CommitOperationDelete is not None and callable(getattr(api, "create_commit", None)):
+            total_chunks = (len(delete_paths) + chunk_sz - 1) // chunk_sz
+            for idx in range(0, len(delete_paths), chunk_sz):
+                chunk = delete_paths[idx : idx + chunk_sz]
+                part_no = (idx // chunk_sz) + 1
+                ops = [CommitOperationDelete(path_in_repo=p) for p in chunk]
+                _hf_commit_operations(
+                    api,
+                    repo_id,
+                    repo_type,
+                    ops,
+                    f"Purge {folder} chapter blobs batch {part_no}/{total_chunks} ({len(chunk)} files)",
+                )
+                commits += 1
+        else:
+            for p in delete_paths:
+                _hf_call_with_backoff(api.delete_file, path_in_repo=p, repo_id=repo_id, repo_type=repo_type, label=f"HF delete {os.path.basename(p)}")
+                commits += 1
+
+    print(f"[✓] [HF] Purged {len(delete_paths)} chapter file(s) from '{folder}/' in {commits} commit(s); kept {len(kept_records)} series record(s).", flush=True)
+    return {"novel": folder, "kept_records": len(kept_records), "deleted_files": len(delete_paths), "commits": commits}
+
+
 if __name__ == "__main__":
     import argparse
 
-    parser = argparse.ArgumentParser(description="Upload audio files to Hugging Face dataset repo.")
-    parser.add_argument("file", help="File to upload")
+    parser = argparse.ArgumentParser(description="Upload or purge files in Hugging Face dataset repo.")
+    parser.add_argument("file", nargs="?", help="File to upload")
     parser.add_argument("--repo", default=os.getenv("HF_REPO", "ausable14/DB"), help="HF Repo ID")
     parser.add_argument("--folder", default=os.getenv("HF_FOLDER", ""), help="Folder path inside repo")
+    parser.add_argument("--purge-chapters", metavar="NOVEL", help="Delete all uploaded chapter blobs and chapter records inside NOVEL/ on HF while keeping series cover/poster")
     args = parser.parse_args()
 
-    record = upload_to_hf(args.file, repo_id=args.repo, path_in_repo=args.folder)
+    if args.purge_chapters:
+        res = purge_novel_chapters_on_hf(args.purge_chapters, repo_id=args.repo)
+        print(json.dumps(res, indent=2))
+    elif args.file:
+        record = upload_to_hf(args.file, repo_id=args.repo, path_in_repo=args.folder)
+    else:
+        parser.error("Provide a file to upload or --purge-chapters NOVEL")
     print(json.dumps(record, indent=2))

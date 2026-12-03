@@ -1815,6 +1815,61 @@ class TestOptimizationReconstructionAndSync(unittest.TestCase):
         self.assertTrue(out["syncCompleted"])
         self.assertEqual(reqs[-1][2]["async"], False)
 
+    def test_purge_novel_chapters_on_hf_keeps_series_assets_and_chunks_deletes(self):
+        import hf_uploader as hfu
+
+        db_records = [
+            {"id": "cov1", "role": "series_cover", "path": "Lord of the Mysteries/cover.dat"},
+            {"id": "pos1", "role": "series_poster", "path": "Lord of the Mysteries/poster.dat"},
+            {"id": "ch1", "role": "chapter_audio", "path": "Lord of the Mysteries/ch1.dat"},
+            {"id": "sub1", "role": "subtitles", "path": "Lord of the Mysteries/sub1.dat"},
+        ]
+        repo_files = [
+            "Lord of the Mysteries/db.json",
+            "Lord of the Mysteries/index.html",
+            "Lord of the Mysteries/cover.dat",
+            "Lord of the Mysteries/poster.dat",
+            "Lord of the Mysteries/ch1.dat",
+            "Lord of the Mysteries/sub1.dat",
+            "Lord of the Mysteries/orphan_unindexed.dat",
+            "Shadow Slave/keep_other_novel.dat",
+        ]
+        commit_calls = []
+
+        class FakeApi:
+            def __init__(self, token=None):
+                pass
+            def list_repo_files(self, **kw):
+                return list(repo_files)
+            def create_commit(self, **kw):
+                commit_calls.append(kw["operations"])
+                return True
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_p = os.path.join(tmp, "db.json")
+            with open(db_p, "w", encoding="utf-8") as f:
+                json.dump(db_records, f)
+
+            with patch.dict(os.environ, {"HF_TOKEN": "hf_dummy"}), \
+                 patch.object(hfu, "HfApi", FakeApi), \
+                 patch.object(hfu, "hf_hub_download", return_value=db_p), \
+                 patch.object(hfu, "CommitOperationAdd", lambda path_in_repo, path_or_fileobj: ("add", path_in_repo, json.load(open(path_or_fileobj)))), \
+                 patch.object(hfu, "CommitOperationDelete", lambda path_in_repo: ("del", path_in_repo)):
+                res = hfu.purge_novel_chapters_on_hf("Lord of the Mysteries", max_deletes_per_commit=2)
+
+        self.assertEqual(res["kept_records"], 2)
+        self.assertEqual(res["deleted_files"], 3)
+        self.assertEqual(res["commits"], 2)
+        self.assertEqual(len(commit_calls), 3)
+        self.assertEqual(commit_calls[0][0][0], "add")
+        self.assertEqual([r["role"] for r in commit_calls[0][0][2]], ["series_cover", "series_poster"])
+        deleted = [op[1] for batch in commit_calls[1:] for op in batch]
+        self.assertEqual(deleted, [
+            "Lord of the Mysteries/ch1.dat",
+            "Lord of the Mysteries/orphan_unindexed.dat",
+            "Lord of the Mysteries/sub1.dat",
+        ])
+
 
 if __name__ == "__main__":
     unittest.main()

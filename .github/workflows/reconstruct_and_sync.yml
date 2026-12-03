@@ -58,6 +58,11 @@ on:
         description: 'Optional semicolon-separated ch|head_path|tail_path fragments on HF to stitch'
         required: false
         default: ''
+      purge_hf_chapters:
+        description: 'Delete all uploaded chapter blobs and chapter records on HF for the selected novel (use with parts=sync-only)'
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   plan-slices:
@@ -244,6 +249,14 @@ jobs:
                   cmd.extend(["--chapters-zip", ch_zip])
               subprocess.run(cmd, check=True)
           EOF
+      - name: Purge Novel Chapter Blobs on HF (If Explicitly Requested)
+        if: ${{ github.event.inputs.purge_hf_chapters == 'true' && github.event.inputs.novel != 'both' }}
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_REPO: ausable14/DB
+        run: |
+          python3 -u hf_uploader.py --purge-chapters "${{ github.event.inputs.novel }}"
+
       - name: Upload Series Covers & Merge HF db.json + manifest.json Atomically
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
