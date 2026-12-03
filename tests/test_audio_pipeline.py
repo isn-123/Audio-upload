@@ -74,61 +74,50 @@ def _make_silent_wav_bytes(duration_sec: float = 0.6, sample_rate: int = 48000) 
 
 class TestTextCleaningAndExpressions(unittest.TestCase):
     def test_narration_expansions_and_dates(self):
-        raw = "Sunny spent $1,250.50 & gained +50 Strength, 10× boost, Rank S+, HP: 100/100 on 2026/11/30!"
+        raw = "Sunny gained +50 Strength, 100%, Rank G+, Rank F-, HP: 100/100!"
         cleaned = ag.clean_text(raw)
-        self.assertIn("1250 dollars and 50 cents", cleaned)
-        self.assertIn("and gained plus 50 Strength", cleaned)
-        self.assertIn("10 times boost", cleaned)
-        self.assertIn("Rank S plus", cleaned)
+        self.assertIn("plus 50 Strength", cleaned)
+        self.assertIn("100 percent", cleaned)
+        self.assertIn("Rank G plus", cleaned)
+        self.assertIn("Rank F minus", cleaned)
         self.assertIn("100 out of 100", cleaned)
-        self.assertIn("2026 11 30", cleaned)
-        self.assertNotIn("2026 out of 11", cleaned)
 
     def test_roman_numerals_preserve_pronoun_i(self):
         raw = "Volume IV: I entered Tier IX while I waited in Part II."
         cleaned = ag.clean_text(raw)
-        self.assertIn("Volume 4", cleaned)
-        self.assertIn("Tier 9", cleaned)
-        self.assertIn("Part 2", cleaned)
         self.assertIn("I entered", cleaned)
         self.assertIn("while I waited", cleaned)
 
     def test_system_brackets_and_raw_stage_directions(self):
         raw = "(whispering) [True Name: Lost from Light]."
-        cleaned = ag.clean_text(raw, preserve_s2_tags=False)
+        cleaned = ag.clean_text(raw)
         self.assertNotIn("whispering", cleaned)
         self.assertIn("True Name: Lost from Light.", cleaned)
         self.assertNotIn(", .", cleaned)
 
-    def test_expressions_injected_after_clean_survive_chunking(self):
+    def test_expressions_and_chunking_preserve_display_text(self):
         paragraphs = [
             "Chapter 12: Silent Blade",
             'Sunny whispered softly, "Stay back behind the shadow."',
             "***",
             'Kai laughed loudly and shouted, "Look at that beast!"',
         ]
-        records = ag.build_chunks_with_metadata(
-            paragraphs=paragraphs,
-            paragraphs_display=paragraphs,
-            max_words=120,
-            expressions=True,
-            expression_intensity="balanced",
-        )
-        self.assertGreaterEqual(len(records), 3)
-        self.assertTrue(records[0]["is_title"])
-        self.assertEqual(records[0]["spoken"], "Chapter 12: Silent Blade")
-        self.assertIn("[whispering]", records[1]["spoken"])
-        self.assertTrue(records[1]["scene_break_after"])
-        self.assertIn("[laughing]", records[2]["spoken"])
-        # Original display text must preserve raw novel text without TTS tags
-        self.assertNotIn("[whispering]", records[1]["display"])
-        self.assertEqual(records[1]["sentences_display"], ['Sunny whispered softly, "Stay back behind the shadow."'])
+        spk = [ag.inject_expressions(p) for p in paragraphs]
+        c_spk, c_disp = ag.chunk_text(spk, paragraphs_display=paragraphs, max_words=100)
+        self.assertEqual(len(c_spk), 1)
+        self.assertEqual(len(c_disp), 1)
+        self.assertIn("Chapter 12: Silent Blade", c_spk[0])
+        self.assertIn("\n\n", c_spk[0])
+        # Original display text must preserve raw novel text without TTS modifications
+        self.assertIn('Sunny whispered softly, "Stay back behind the shadow."', c_disp[0])
 
-    def test_stutter_and_ellipsis_sentence_splitting(self):
-        text = 'He froze. "W-What is that?!" she cried... Then silence fell.'
+    def test_sentence_splitting_avoids_abbreviations(self):
+        text = "Mr. Sunny waited calmly. Dr. Nephis arrived! Then silence fell."
         sents = ag.split_into_sentences(text)
         self.assertEqual(len(sents), 3)
-        self.assertEqual(sents[1], '"W-What is that?!" she cried...')
+        self.assertEqual(sents[0], "Mr. Sunny waited calmly.")
+        self.assertEqual(sents[1], "Dr. Nephis arrived!")
+        self.assertEqual(sents[2], "Then silence fell.")
 
 
 class TestAudioValidationAndMastering(unittest.TestCase):
@@ -211,26 +200,23 @@ class TestAudioValidationAndMastering(unittest.TestCase):
             self.assertAlmostEqual(timings[1][0] - timings[0][1], 0.65, places=2)
             self.assertTrue(os.path.exists(out_opus))
 
-    def test_call_tts_api_fallback_and_validation(self):
-        valid_wav = _make_sine_wav_bytes(0.6)
-        resp_422 = MagicMock(status_code=422, text='{"detail":"unexpected field prosody"}')
-        resp_422.json.return_value = {"detail": "unexpected field prosody"}
-        resp_200 = MagicMock(status_code=200, content=valid_wav)
+    def test_call_tts_api_youtube_upload_payload_and_retry(self):
+        fake_opus = b"OggS" + b"\x00" * 128
+        resp_503 = MagicMock(status_code=503, text='{"message":"overloaded"}')
+        resp_503.json.return_value = {"message": "overloaded"}
+        resp_200 = MagicMock(status_code=200, content=fake_opus)
 
-        # Clean default payload matches YouTube-upload (omits temperature, top_p, chunk_length, condition_on_previous_chunks, prosody)
-        with patch("audiobook_generator.requests.post", return_value=resp_200) as mock_clean:
-            out_clean = ag.call_tts_api("test-key", "Hello Sunny", "voice-1", format="wav")
-            self.assertEqual(out_clean, valid_wav)
-            sent_payload = mock_clean.call_args.kwargs["json"]
-            for omitted in ("temperature", "top_p", "chunk_length", "condition_on_previous_chunks", "prosody"):
-                self.assertNotIn(omitted, sent_payload)
-
-        with patch("audiobook_generator.requests.post", side_effect=[resp_422, resp_200]) as mock_post:
-            out = ag.call_tts_api("test-key", "Hello Sunny", "voice-1", format="wav", include_prosody=True)
-            self.assertEqual(out, valid_wav)
-            self.assertEqual(mock_post.call_count, 2)
-            second_payload = mock_post.call_args_list[1].kwargs["json"]
-            self.assertNotIn("prosody", second_payload)
+        with patch("audiobook_generator.time.sleep", return_value=None), \
+             patch("audiobook_generator.requests.post", side_effect=[resp_503, resp_200]) as mock_post:
+            out = ag.call_tts_api("test-key", "Hello Sunny", "voice-1", format="opus", bitrate=64)
+        self.assertEqual(out, fake_opus)
+        self.assertEqual(mock_post.call_count, 2)
+        sent_payload = mock_post.call_args_list[0].kwargs["json"]
+        self.assertEqual(sent_payload["opus_bitrate"], 64000)
+        self.assertEqual(sent_payload["format"], "opus")
+        self.assertTrue(sent_payload["normalize"])
+        for omitted in ("temperature", "top_p", "chunk_length", "condition_on_previous_chunks", "prosody"):
+            self.assertNotIn(omitted, sent_payload)
 
 
 class TestSchedulerCoverageAndStitching(unittest.TestCase):
@@ -469,27 +455,18 @@ class TestPresentationAndTelegramPolish(unittest.TestCase):
 
 
 class TestContinuousNarrationAndGDriveStructure(unittest.TestCase):
-    def test_tail_merging_eliminates_short_chops_without_crossing_breaks(self):
+    def test_youtube_upload_chunk_text_preserves_paragraph_newlines(self):
         paragraphs = [
             "Chapter 1: Continuous Flow",
-            " ".join(["word"] * 100) + ".",
-            "Short trailing line without scene break.",
-            "***",
-            "After scene break line.",
+            " ".join(["word"] * 45) + ".",
+            " ".join(["more"] * 55) + ".",
+            "Next chunk paragraph starts cleanly.",
         ]
-        recs = ag.build_chunks_with_metadata(
-            paragraphs=paragraphs,
-            paragraphs_display=paragraphs,
-            max_words=150,
-            expressions=False,
-            min_words=30,
-        )
-        # Title + merged (100 + short trailing) + post-scene-break chunk = 3 chunks
-        self.assertEqual(len(recs), 3)
-        self.assertTrue(recs[0]["is_title"])
-        self.assertIn("Short trailing line without scene break.", recs[1]["spoken"])
-        self.assertTrue(recs[1]["scene_break_after"])
-        self.assertEqual(recs[2]["spoken"], "After scene break line.")
+        c_spk, c_disp = ag.chunk_text(paragraphs, paragraphs_display=paragraphs, max_words=100)
+        self.assertEqual(len(c_spk), 2)
+        self.assertIn("\n\n", c_spk[0])
+        self.assertIn("\n\nNext chunk paragraph starts cleanly.", c_spk[1])
+        self.assertEqual(len(c_disp), 2)
 
     def test_rms_chunk_balancing_and_smooth_crossfade_joining(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1305,63 +1282,45 @@ class TestOptimizationReconstructionAndSync(unittest.TestCase):
         self.assertFalse(any(a.get("type") == "out_of_order_chapter" for a in res["anomalies"]))
         self.assertTrue(any(a.get("type") == "ignored_outlier_window_match" and a.get("chapter") == 2285 for a in res["anomalies"]))
 
-    def test_continuous_paragraph_joining_and_natural_tts_defaults(self):
+    def test_restored_youtube_upload_generator_defaults(self):
         paragraphs = [
             "Chapter 3259: A Lofty Guest",
             "On a day like any other, cold winds rose above the fields.",
             "[Skill Acquired]",
             "The realm was located on the far periphery of the Empire.",
-            '“Something is wrong...”',
         ]
-        recs = ag.build_chunks_with_metadata(paragraphs, expressions=False)
-        self.assertEqual(len(recs), 2)
-        # Paragraph breaks (\n\n) must stay intact inside continuous body chunks so Fish Audio pauses naturally
-        self.assertIn("\n\n", recs[1]["spoken"])
-        # Cleaned bracket ending with comma must become a period at paragraph end so pauses are preserved
-        self.assertIn("Skill Acquired.\n\nThe realm", recs[1]["spoken"])
-        # Closing quote after ellipsis must not receive a stray space before the quote
-        self.assertIn('“Something is wrong...”', recs[1]["spoken"])
-        self.assertIn("\n\n", recs[1]["display"])
-
-        # Whole-chapter ~1600-word narration must stay in ONE continuous body chunk by default
-        long_paras = ["Chapter 1: Long Continuous"] + [" ".join(["word"] * 80) + "." for _ in range(20)]
-        long_recs = ag.build_chunks_with_metadata(long_paras, expressions=False)
-        self.assertEqual(len(long_recs), 2)
+        c_spk, c_disp = ag.chunk_text(paragraphs, max_words=100)
+        self.assertEqual(len(c_spk), 1)
+        self.assertIn("\n\n", c_spk[0])
+        self.assertIn("Skill Acquired,\n\nThe realm", c_spk[0])
+        self.assertEqual(len(c_disp), 1)
 
         cfg_path = os.path.join(REPO_ROOT, "config.json")
         with open(cfg_path, "r", encoding="utf-8") as cf:
             cfg = json.load(cf)
-        self.assertIsNone(cfg["temperature"])
-        self.assertIsNone(cfg["top_p"])
-        self.assertIsNone(cfg["chunk_length"])
-        self.assertIsNone(cfg["condition_on_previous_chunks"])
+        self.assertEqual(cfg["format"], "opus")
+        self.assertEqual(cfg["bitrate"], 64)
+        self.assertEqual(cfg["speed"], 1.0)
         self.assertEqual(cfg["latency"], "balanced")
+        self.assertEqual(cfg["max_words_per_chunk"], 100)
+        self.assertEqual(cfg["threads"], 16)
         self.assertFalse(cfg["expressions"])
-        self.assertFalse(cfg["trim_silence"])
-        self.assertFalse(cfg["apply_loudnorm"])
-        self.assertEqual(cfg["chunk_crossfade_ms"], 0.0)
-        self.assertGreaterEqual(cfg["max_words_per_chunk"], 2500)
-        self.assertGreater(cfg["paragraph_pause_sec"], 0.25)
         self.assertTrue(cfg["chapter_by_chapter"])
         self.assertTrue(cfg["split_reconstructed_chapters"])
         self.assertEqual(cfg["chapters_per_batch"], 1)
+        for removed in ("temperature", "top_p", "chunk_length", "condition_on_previous_chunks", "apply_loudnorm"):
+            self.assertNotIn(removed, cfg)
 
-    def test_call_tts_api_preserves_sampling_after_prosody_422(self):
-        valid_wav = _make_sine_wav_bytes(0.6)
-        resp_422 = MagicMock(status_code=422, text='{"detail":"unexpected field prosody"}')
-        resp_422.json.return_value = {"detail": "unexpected field prosody"}
-        resp_200 = MagicMock(status_code=200, content=valid_wav)
+    def test_call_tts_api_clean_mp3_bitrate_mapping(self):
+        fake_mp3 = b"ID3" + b"\x00" * 128
+        resp_200 = MagicMock(status_code=200, content=fake_mp3)
 
-        with patch("audiobook_generator.requests.post", side_effect=[resp_422, resp_200]) as mock_post:
-            out = ag.call_tts_api(
-                "test-key", "Hello Sunny", "voice-1", format="wav",
-                temperature=0.75, top_p=0.75, include_prosody=True,
-            )
-        self.assertEqual(out, valid_wav)
-        second_payload = mock_post.call_args_list[1].kwargs["json"]
-        self.assertNotIn("prosody", second_payload)
-        self.assertEqual(second_payload["temperature"], 0.75)
-        self.assertEqual(second_payload["top_p"], 0.75)
+        with patch("audiobook_generator.requests.post", return_value=resp_200) as mock_post:
+            out = ag.call_tts_api("test-key", "Hello Sunny", "voice-1", format="mp3", bitrate=128)
+        self.assertEqual(out, fake_mp3)
+        payload = mock_post.call_args.kwargs["json"]
+        self.assertEqual(payload["mp3_bitrate"], 128)
+        self.assertEqual(payload["format"], "mp3")
 
     def test_mastering_avoids_highpass_compression_silenceremove_and_static_by_default(self):
         with tempfile.TemporaryDirectory() as tmp:

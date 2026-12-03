@@ -1,22 +1,15 @@
 # 🎧 Audio-Only Novel Audiobook Generator & Auto-Uploader
 
-An automated Python suite that extracts Web Novels and Light Novels from Google Drive (`gdrive-index-worker`), local ZIPs, or `missed_ch/`, synthesizes speech with **Fish Audio S2.1**, preserves natural pauses & uncompressed dynamics (lossless WAV synthesis, deterministic structural silences, and single-pass Opus/MP3 encoding), generates sentence-level synced subtitles (`.srt`, `.lrc`, `_subtitles.json`), embeds cover art and chapter markers, and publishes releases to **Hugging Face (`ausable14/DB`)**, **Telegram**, or local `./output/`.
+An automated Python suite that extracts Web Novels and Light Novels from Google Drive (`gdrive-index-worker`), local ZIPs, or `missed_ch/`, synthesizes speech using the restored **`YouTube-upload` Fish Audio TTS generator** (`max_words=100`, `\n\n` paragraph breaks, clean `/v1/tts` payload, direct Opus concat), generates synced subtitles (`.srt`, `.lrc`, `_subtitles.json`), embeds custom-font WebP cover art and chapter markers, and publishes releases chapter-by-chapter to **Hugging Face (`ausable14/DB`)**, **Telegram**, or local `./output/`.
 
 ---
 
-## ✨ Key Audio Improvements Over `YouTube-upload`
+## ✨ Key Audio Architecture
 
 - **Pure Audio Pipeline (No Video Rendering Overhead)**: Skips 12fps frame rendering and defaults Kaggle runners to **unlimited CPU** (zero weekly GPU quota burned).
-- **Lossless Intermediate WAV + Single-Pass Encoding**: Synthesizes chunks in lossless PCM WAV, eliminating double-lossy compression artifacts and Ogg boundary clicks.
-- **Natural Paragraph Cadence & Zero Skipped Silences (`audio_mastering.py` & `audiobook_generator.py`)**:
-  - Synthesizes each chapter body continuously (`max_words=3000`, `min_words=120`) while keeping `\n\n` paragraph breaks intact and sending clean `YouTube-upload` Fish Audio defaults (`latency=balanced`, `speed=1.0`, no forced `chunk_length`/`prosody`/`temperature` overrides).
-  - Preserves 100% of natural breaths, pauses, and vocal dynamics by disabling `silenceremove`, overlap crossfades (`chunk_crossfade_ms=0.0`), static comfort-noise floors, and non-linear `loudnorm` compression by default (opt-in via `--trim-silence` / `--loudnorm`), while keeping deterministic structural pauses (`0.55s` after titles, `0.38s` between chunks if split, `0.85s` at scene breaks).
-- **Fixed & Upgraded Fish Audio S2.1 Expressions**:
-  - Sanitizes text *before* injecting Fish Audio S2.1 inline `[emotion]` cues (`[whispering]`, `[chuckle]`, `[laughing]`, `[shouting]`, `[sad]`, `[sigh]`, `[angry]`, `[gasping]`, `[excited]`) so tags survive into the TTS payload.
-  - Passes S2.1 sampling & prosody tuning (`temperature`, `top_p`, `chunk_length`, `prosody`) with automatic schema fallback and audio byte/duration validation on every chunk.
-- **Narration-First Text Normalization**: Expands currency (`$500` -> `500 dollars`), `&`, multipliers (`10×`), `#1`, stuttered dialogue (`W-What` -> `W... What`), Roman numerals in headings/ranks, and deduplicates repeated chapter titles.
-- **Sentence-Level Synced Subtitles & Correct Tag Order**: Builds sentence-level `_subtitles.json`, `.srt`, and `.lrc` anchored to exact measured WAV chunk timings (plus optional `--align whisper`), embeds chapter markers FIRST, and cover art + LRC + transcript LAST.
-- **Fixed `ambient_mixer.py`**: Uses `normalize=0` on FFmpeg `amix` if ambient rain is explicitly enabled (defaults to `"none"` in `config.json`).
+- **Restored `YouTube-upload` TTS Generator (`audiobook_generator.py`)**:
+  - Uses exact `YouTube-upload` chunking (`max_words=100`, `threads=16`), `\n\n` paragraph breaks, text sanitizer, and clean Fish Audio `/v1/tts` payload (`format=opus`, `opus_bitrate=64000`, `normalize=true`, `latency=balanced`, `speed=1.0`) concatenated directly via FFmpeg (`libopus 64k`).
+  - Preserves original `YouTube-upload` pacing, breath pauses, and natural vocal dynamics (zero `silenceremove`, zero synthetic noise, zero `loudnorm` compression).
 - **Polished Cover Typography & Telegram Release Cards**: Renders word-wrapped editorial serif cover panels (preventing title overlap/truncation), cleans filenames (`:` → ` - `), removes stale `(Manual)` badges/button remnants, and uses compact HTML release cards with inline URL buttons and tagged `sendAudio` metadata.
 
 ---
@@ -63,7 +56,7 @@ Configure these in **Settings → Secrets and variables → Actions** before run
 
 ## 📁 Project Layout
 
-- `audiobook_generator.py` — Text extraction, narration cleaning, whole-chapter continuous Fish Audio S2.1 synthesis (`max_words=3000`, `latency=balanced`, native API defaults matching `YouTube-upload`, streaming download, preserved `\n\n` paragraph pauses with guaranteed paragraph-end punctuation), cover art, and subtitle generation
+- `audiobook_generator.py` — Restored `YouTube-upload` Fish Audio TTS generator (`max_words=100`, `threads=16`, `format=opus`, `bitrate=64`, `latency=balanced`, `\n\n` paragraph breaks, direct FFmpeg concat) wired with `cover_generator.py` WebP thumbnails and `audio_utils.py` metadata/chapter tagging
 - `cover_generator.py` — Novel-specific `.otf`/`.ttf` custom font renderer generating `1280x720` chapter thumbnails, `800x1200` (2:3) series covers, and `1920x1080` (16:9) series hero posters in WebP/JPEG
 - `audio_mastering.py` — Chunk validation, non-destructive WAV assembly (`trim_silence=False`, `chunk_crossfade_ms=0.0`, `apply_loudnorm=False` by default to match `YouTube-upload` dynamics & pauses), `0.38s` `paragraph_pause_sec` for multi-chunk boundaries, optional inter-chunk RMS safety balancing, Whisper alignment
 - `audio_utils.py` — Duration probing, lossless audio stitching, SRT/LRC generation, chapter & WebP/JPEG cover embedding
