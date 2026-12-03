@@ -12,10 +12,11 @@ import os
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 
-DEFAULT_SITE_URL = "https://novels-stream.e-ux.workers.dev"
+DEFAULT_SITE_URL = "https://novelstream.site"
 DEFAULT_OPERATIONS = ["new_chapter_detect", "audiobook_metadata", "audiobook_resources", "covers", "novel_metadata"]
 
 
@@ -29,9 +30,22 @@ def _api_request(url: str, api_key: str, method: str = "GET", payload: dict = No
     if payload is not None:
         headers["Content-Type"] = "application/json"
         data = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    cur_url = url
+    for _ in range(5):
+        req = urllib.request.Request(cur_url, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            if e.code in (307, 308):
+                loc = e.headers.get("Location") if e.headers else None
+                if loc:
+                    next_url = urllib.parse.urljoin(cur_url, loc)
+                    if next_url.startswith("https://"):
+                        cur_url = next_url
+                        continue
+            raise
+    raise RuntimeError(f"Too many redirects calling {url}")
 
 
 def list_registered_novels(site_url: str, api_key: str) -> list[dict]:

@@ -706,6 +706,40 @@ class TestOptimizationReconstructionAndSync(unittest.TestCase):
         self.assertEqual(len(per_res), 2)
         self.assertEqual(mock_single.call_count, 2)
 
+        # Verify HTTP 308 Permanent Redirect preserves POST method, JSON payload, and Authorization header
+        seen_urls = []
+        class _RedirectResp:
+            def __init__(self, body):
+                self._body = body
+            def read(self):
+                return self._body
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+
+        def fake_urlopen_308(req, timeout=0):
+            seen_urls.append((req.full_url, req.get_method(), req.get_header("Authorization"), req.data))
+            if len(seen_urls) == 1:
+                raise sync_cli.urllib.error.HTTPError(
+                    req.full_url, 308, "Permanent Redirect",
+                    {"Location": "https://novelstream.site/api/ext/sync"}, None,
+                )
+            return _RedirectResp(b'{"ok": true, "accepted": true}')
+
+        with patch.object(sync_cli.urllib.request, "urlopen", side_effect=fake_urlopen_308):
+            out_308 = sync_cli._api_request(
+                "https://novels-stream.e-ux.workers.dev/api/ext/sync",
+                "secret-k",
+                method="POST",
+                payload={"novelIds": ["shadow-slave"]},
+            )
+        self.assertTrue(out_308["ok"])
+        self.assertEqual(seen_urls[1][0], "https://novelstream.site/api/ext/sync")
+        self.assertEqual(seen_urls[1][1], "POST")
+        self.assertEqual(seen_urls[1][2], "Bearer secret-k")
+        self.assertIsNotNone(seen_urls[1][3])
+
     def test_upload_series_covers_to_hf_updates_indexes(self):
         import hf_uploader as hfu
 

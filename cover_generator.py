@@ -144,7 +144,7 @@ def resolve_novel_font_path(series_title: str = None, fonts_dir: str = "./fonts"
         try:
             import urllib.request
             import json as _json
-            api_base = os.getenv("NOVELS_STREAM_URL", "https://novels-stream.e-ux.workers.dev").rstrip("/")
+            api_base = os.getenv("NOVELS_STREAM_URL", "https://novelstream.site").rstrip("/")
             req = urllib.request.Request(f"{api_base}/api/public/fonts", headers={"User-Agent": "Mozilla/5.0"})
             with urllib.request.urlopen(req, timeout=8) as r:
                 fonts_list = _json.loads(r.read().decode("utf-8")).get("fonts", [])

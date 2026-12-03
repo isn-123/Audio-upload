@@ -137,7 +137,7 @@ def _fetch_hf_range(url: str, start: int = 0, end: int = 31) -> bytes:
         return resp.read()
 
 
-def verify_website_images(base_url: str = "https://novels-stream.e-ux.workers.dev", max_checks: int = 12) -> list[dict]:
+def verify_website_images(base_url: str = "https://novelstream.site", max_checks: int = 12) -> list[dict]:
     """Verifies that live NovelsStream /m/... cover URLs load with HTTP 200 and valid image magic bytes."""
     results = []
     home_req = urllib.request.Request(f"{base_url.rstrip('/')}/api/public/home", headers={"User-Agent": "Mozilla/5.0"})
@@ -454,5 +454,5 @@ if __name__ == "__main__":
     )
     print(json.dumps(rep["totals"], indent=2))
     if args.verify_website:
-        checks = verify_website_images(os.getenv("NOVELS_STREAM_URL", "https://novels-stream.e-ux.workers.dev"))
+        checks = verify_website_images(os.getenv("NOVELS_STREAM_URL", "https://novelstream.site"))
         print("Website image checks:", json.dumps(checks, indent=2))
