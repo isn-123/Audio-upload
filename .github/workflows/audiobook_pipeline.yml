@@ -78,6 +78,7 @@ jobs:
           eval $CMD
 
       - name: 💾 Commit Updated State to Repository
+        if: github.event.inputs.chapters == ''
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
