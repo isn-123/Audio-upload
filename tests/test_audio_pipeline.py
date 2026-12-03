@@ -1203,6 +1203,66 @@ class TestOptimizationReconstructionAndSync(unittest.TestCase):
             mock_upd.assert_called_once()
             mock_cov.assert_not_called()
 
+    def test_fetch_gdrive_folder_json_retries_on_transient_timeout(self):
+        import extract_novel_chapters as enc
+        import io as _io
+
+        attempts = {"n": 0}
+        payload = json.dumps({"items": [{"id": "027", "name": "Part 027"}]}).encode("utf-8")
+
+        class _FakeResp:
+            def __init__(self, body):
+                self._buf = _io.BytesIO(body)
+            def read(self):
+                return self._buf.read()
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+
+        def fake_urlopen(req, timeout=0):
+            attempts["n"] += 1
+            if attempts["n"] < 3:
+                raise TimeoutError("The handshake operation timed out")
+            return _FakeResp(payload)
+
+        with patch.object(enc.urllib.request, "urlopen", side_effect=fake_urlopen), \
+             patch.object(enc.time, "sleep", return_value=None):
+            data = enc._fetch_gdrive_folder_json("18dwi4aZciU9M3eV4Lr_7QV12l4ycOt65", retries=5)
+        self.assertEqual(attempts["n"], 3)
+        self.assertEqual(data["items"][0]["id"], "027")
+
+    def test_align_collapses_short_sandwich_flicker(self):
+        import reconstruct_audiobooks as ra
+
+        c2285 = " ".join(f"sunny ancient ruin nephis citadel dark{i}" for i in range(45))
+        c2287 = " ".join(f"saint sword corrupted fiend obsidian bridge{i}" for i in range(45))
+        c2288 = " ".join(f"cassie cohort labyrinth echoes vault parta{i}" for i in range(45))
+        c2288_b = " ".join(f"cassie cohort labyrinth echoes vault partb{i}" for i in range(45))
+        c2289 = " ".join(f"effie campfire jet weapon frozen harbor{i}" for i in range(45))
+        ch_texts = {
+            2285: {"number": 2285, "title": "Chapter 2285", "sentences_display": [c2285], "tokens": ra._norm_tokens(c2285)},
+            2287: {"number": 2287, "title": "Chapter 2287", "sentences_display": [c2287], "tokens": ra._norm_tokens(c2287)},
+            2288: {"number": 2288, "title": "Chapter 2288", "sentences_display": [c2288 + " " + c2288_b], "tokens": ra._norm_tokens(c2288 + " " + c2288_b)},
+            2289: {"number": 2289, "title": "Chapter 2289", "sentences_display": [c2289], "tokens": ra._norm_tokens(c2289)},
+        }
+        ngram_idx = ra.build_chapter_ngram_index(ch_texts, n=4)
+        segs = [
+            {"start": 0.0, "end": 60.0, "text": c2287},
+            {"start": 60.0, "end": 140.0, "text": c2288},
+            {"start": 140.0, "end": 151.0, "text": " ".join(f"sunny ancient ruin nephis citadel dark{i}" for i in range(8)) + " random filler words"},  # 11s sandwich flicker
+            {"start": 151.0, "end": 235.0, "text": c2288_b},
+            {"start": 235.0, "end": 300.0, "text": c2289},
+        ]
+        res = ra.align_and_audit_segments(
+            segs, ch_texts, ngram_idx, total_duration=300.0, hint_range=(2251, 2320)
+        )
+        timeline = res["chapter_runs"]
+        self.assertEqual([t["chapter"] for t in timeline], [2287, 2288, 2289])
+        self.assertEqual(res["excluded_spans"], [])
+        self.assertFalse(any(a.get("type") == "out_of_order_chapter" for a in res["anomalies"]))
+        self.assertTrue(any(a.get("type") == "ignored_outlier_window_match" and a.get("chapter") == 2285 for a in res["anomalies"]))
+
 
 if __name__ == "__main__":
     unittest.main()

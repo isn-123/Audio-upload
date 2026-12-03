@@ -116,12 +116,15 @@ def load_all_novel_chapters(novel_name: str, chapters_zip: str = None, cache_dir
             with zipfile.ZipFile(item["zip_path"], "r") as zf:
                 raw_txt = zf.read(item["inner_name"]).decode("utf-8", errors="replace")
         elif item.get("download"):
-            try:
-                req = urllib.request.Request(item["download"], headers={"User-Agent": "Mozilla/5.0"})
-                with urllib.request.urlopen(req, timeout=25) as r:
-                    raw_txt = r.read().decode("utf-8", errors="replace")
-            except Exception:
-                pass
+            for attempt in range(4):
+                try:
+                    req = urllib.request.Request(item["download"], headers={"User-Agent": "Mozilla/5.0"})
+                    with urllib.request.urlopen(req, timeout=25) as r:
+                        raw_txt = r.read().decode("utf-8", errors="replace")
+                    break
+                except Exception:
+                    if attempt < 3:
+                        time.sleep(1.5 * (attempt + 1))
         if raw_txt:
             chapters_raw[ch_num] = (name, raw_txt)
 
@@ -597,7 +600,12 @@ def align_and_audit_segments(
             ):
                 prev_ch = chapter_runs[idx_r - 1]["chapter"]
                 next_ch = chapter_runs[idx_r + 1]["chapter"]
-                if abs(next_ch - prev_ch) <= 3 and abs(ch - prev_ch) >= 4 and abs(ch - next_ch) >= 4:
+                is_sandwich = (
+                    prev_ch == next_ch
+                    and ch != prev_ch
+                    and (r_dur < 25.0 or (r_dur < 35.0 and r_avg < 0.72))
+                )
+                if is_sandwich or (abs(next_ch - prev_ch) <= 3 and abs(ch - prev_ch) >= 4 and abs(ch - next_ch) >= 4):
                     is_local_blip = True
             if is_local_blip:
                 anomalies.append({
@@ -611,6 +619,25 @@ def align_and_audit_segments(
                     "confident": False,
                 })
                 continue
+            if (
+                locally_clean_runs
+                and locally_clean_runs[-1]["chapter"] == ch
+                and (run["start"] - locally_clean_runs[-1]["end"]) <= 120.0
+            ):
+                prev_clean = locally_clean_runs[-1]
+                prev_shingles = prev_clean.get("seen_shingles") or set()
+                cur_shingles = run.get("seen_shingles") or set()
+                ov_local = (
+                    len(cur_shingles.intersection(prev_shingles)) / max(1, min(len(cur_shingles), len(prev_shingles)))
+                    if prev_shingles and cur_shingles
+                    else 0.0
+                )
+                if ov_local < 0.72:
+                    prev_clean["end"] = max(prev_clean["end"], run["end"])
+                    prev_clean["tokens"].extend(run.get("tokens") or [])
+                    prev_clean["scores"].extend(run.get("scores") or [])
+                    prev_clean["seen_shingles"].update(cur_shingles)
+                    continue
             locally_clean_runs.append(run)
         if locally_clean_runs:
             chapter_runs = locally_clean_runs

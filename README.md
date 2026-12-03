@@ -71,10 +71,10 @@ Configure these in **Settings → Secrets and variables → Actions** before run
 - `ambient_mixer.py` — Optional EQ-shaped rain/thunder ambient mixer (`normalize=0`)
 - `generate_and_upload.py` — Batch orchestrator & release dispatcher (`hf`, `telegram`, `none`)
 - `stitch_and_upload.py` — Multi-runner audio part stitcher
-- `extract_novel_chapters.py`, `novel_info_manager.py`, `matrix_scheduler.py` — GDrive (hierarchical `Audio/|Chapters/|Metadata/` + flat folders) and local ZIP chapter/font/asset ingestion & `state.json` scheduler
-- `reconstruct_audiobooks.py` — Resumable existing-audiobook reconstructor, silence/corruption detector, Whisper-to-text alignment auditor (flagging uncertain LOTM mismatches for review), and HF bundle uploader
+- `extract_novel_chapters.py`, `novel_info_manager.py`, `matrix_scheduler.py` — GDrive (hierarchical `Audio/|Chapters/|Metadata/` + flat folders, with exponential-backoff retries on transient TLS/network timeouts) and local ZIP chapter/font/asset ingestion & `state.json` scheduler
+- `reconstruct_audiobooks.py` — Resumable existing-audiobook reconstructor, silence/corruption detector, Whisper-to-text alignment auditor (flagging uncertain LOTM mismatches for review & coalescing brief sandwich flickers), and HF bundle uploader
 - `optimize_hf_images.py` — Idempotent one-time Hugging Face image WebP optimizer preserving references & verifying replacements
 - `trigger_novels_stream_sync.py` — NovelsStream `/api/ext/sync` trigger & job-status poller (uses `NOVELS_STREAM_API_KEY` env secret)
 - `hf_uploader.py`, `telegram_uploader.py`, `telegram_tracker.py`, `telegram_bot.py` — Delivery & monitoring integrations
 - `trigger_kaggle.py`, `kaggle_notebook/audio-mega-pipeline.ipynb` — Kaggle CPU/GPU runner launcher
-- `.github/workflows/` — `run_on_kaggle.yml`, `audiobook_pipeline.yml`, `process_missed_chapters.yml`, `optimize_hf_images.yml`, `reconstruct_and_sync.yml`, `ci.yml`
+- `.github/workflows/` — `run_on_kaggle.yml`, `audiobook_pipeline.yml`, `process_missed_chapters.yml`, `optimize_hf_images.yml`, `reconstruct_and_sync.yml` (`use_kaggle_gpu`, `wait_for_kaggle` fire-and-forget toggle, `attach_kaggle`), `ci.yml`

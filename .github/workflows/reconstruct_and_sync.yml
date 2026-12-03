@@ -39,6 +39,11 @@ on:
         required: false
         type: boolean
         default: true
+      wait_for_kaggle:
+        description: 'Wait inside GitHub Actions for Kaggle to finish (false = fire-and-forget dispatch)'
+        required: false
+        type: boolean
+        default: false
       attach_kaggle:
         description: 'Attach to already-running Kaggle kernels without pushing a new version'
         required: false
@@ -126,7 +131,10 @@ jobs:
           echo "$KAGGLE_API_TOKEN" > ~/.kaggle/access_token
           chmod 600 ~/.kaggle/access_token
 
-          CMD="python3 -u trigger_kaggle.py --mode reconstruct --gpu --wait --runner-id \"${{ matrix.slice.runner_id }}\" --novel \"${{ matrix.slice.novel }}\" --parts \"${{ matrix.slice.parts }}\" --whisper-model \"${{ github.event.inputs.whisper_model || 'tiny.en' }}\" --slug \"${{ matrix.slice.slug }}\" --defer-index --output-dir artifacts_out"
+          CMD="python3 -u trigger_kaggle.py --mode reconstruct --gpu --runner-id \"${{ matrix.slice.runner_id }}\" --novel \"${{ matrix.slice.novel }}\" --parts \"${{ matrix.slice.parts }}\" --whisper-model \"${{ github.event.inputs.whisper_model || 'tiny.en' }}\" --slug \"${{ matrix.slice.slug }}\" --defer-index --output-dir artifacts_out"
+          if [ "${{ github.event.inputs.wait_for_kaggle }}" = "true" ] || [ "${{ github.event.inputs.attach_kaggle }}" = "true" ]; then
+            CMD="$CMD --wait"
+          fi
           if [ "${{ matrix.slice.novel }}" = "Lord of the Mysteries" ] && [ -n "${{ github.event.inputs.chapters_zip_url }}" ]; then
             CMD="$CMD --chapters-zip \"${{ github.event.inputs.chapters_zip_url }}\""
           fi
@@ -166,7 +174,7 @@ jobs:
 
   finalize-index-and-sync:
     needs: [plan-slices, reconstruct]
-    if: success() && github.event.inputs.audit_only != 'true'
+    if: success() && github.event.inputs.audit_only != 'true' && (github.event.inputs.use_kaggle_gpu == 'false' || github.event.inputs.wait_for_kaggle == 'true' || github.event.inputs.attach_kaggle == 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -197,8 +205,16 @@ jobs:
         env:
           NOVELS_STREAM_API_KEY: ${{ secrets.NOVELS_STREAM_API_KEY }}
         run: |
+          NOVEL_ARG="${{ github.event.inputs.novel || 'both' }}"
+          if [ "$NOVEL_ARG" = "Shadow Slave" ]; then
+            SYNC_IDS="shadow-slave"
+          elif [ "$NOVEL_ARG" = "Lord of the Mysteries" ]; then
+            SYNC_IDS="lord-of-the-mysteries"
+          else
+            SYNC_IDS="shadow-slave lord-of-the-mysteries"
+          fi
           python3 -u trigger_novels_stream_sync.py \
-            --novels shadow-slave lord-of-the-mysteries \
+            --novels $SYNC_IDS \
             --operations new_chapter_detect audiobook_metadata covers \
             --per-novel
 

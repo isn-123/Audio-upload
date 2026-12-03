@@ -12,9 +12,11 @@ import os
 import sys
 import re
 import json
+import time
 import zipfile
 import shutil
 import argparse
+import http.client
 import urllib.request
 import urllib.error
 try:
@@ -62,20 +64,33 @@ def _decode_escaped_unicode(text: str) -> str:
     return re.sub(r'#U([0-9a-fA-F]{4})', lambda m: chr(int(m.group(1), 16)), text)
 
 
-def _fetch_gdrive_folder_json(folder_url_or_id, timeout=15):
+def _fetch_gdrive_folder_json(folder_url_or_id, timeout=25, retries=5):
     url = folder_url_or_id
     if not str(url).startswith('http'):
         url = f"https://gdrive-index-worker.cloud-dl.workers.dev/?id={folder_url_or_id}"
     req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode('utf-8'))
+    last_err = None
+    for attempt in range(max(1, retries)):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode('utf-8'))
+        except urllib.error.HTTPError as e:
+            last_err = e
+            if e.code not in (408, 429, 500, 502, 503, 504) or attempt >= retries - 1:
+                raise
+        except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException, json.JSONDecodeError) as e:
+            last_err = e
+            if attempt >= retries - 1:
+                raise
+        time.sleep(min(12.0, 1.5 * (2 ** attempt)))
+    raise last_err
 
 
 def fetch_remote_novels(base_url=None):
     """Fetches dictionary of {normalized_name: folder_dict} from GDrive Cloudflare Index."""
     base_url = base_url or get_gdrive_url()
     try:
-        data = _fetch_gdrive_folder_json(base_url, timeout=12)
+        data = _fetch_gdrive_folder_json(base_url, timeout=20)
         items = data.get('items', [])
         novels = {}
         for item in items:
@@ -118,7 +133,7 @@ def discover_remote_novel_contents(folder_url_or_id, download_archives=True, inc
         'audio_items': [],
     }
     try:
-        data = _fetch_gdrive_folder_json(folder_url_or_id, timeout=15)
+        data = _fetch_gdrive_folder_json(folder_url_or_id, timeout=25)
         items = data.get('items', [])
         chapters = {}
         zip_items = []
@@ -181,7 +196,7 @@ def discover_remote_novel_contents(folder_url_or_id, download_archives=True, inc
         # 1. Inspect Metadata/ subfolder (takes precedence over stale root files if both exist)
         if meta_folder and meta_folder.get('id'):
             try:
-                m_items = _fetch_gdrive_folder_json(meta_folder.get('url') or meta_folder['id'], timeout=15).get('items', [])
+                m_items = _fetch_gdrive_folder_json(meta_folder.get('url') or meta_folder['id'], timeout=25).get('items', [])
                 for m_item in m_items:
                     if not _is_gdrive_folder(m_item):
                         _process_meta_item(m_item)
@@ -191,7 +206,7 @@ def discover_remote_novel_contents(folder_url_or_id, download_archives=True, inc
         # 2. Inspect Chapters/ subfolder
         if chap_folder and chap_folder.get('id'):
             try:
-                c_items = _fetch_gdrive_folder_json(chap_folder.get('url') or chap_folder['id'], timeout=20).get('items', [])
+                c_items = _fetch_gdrive_folder_json(chap_folder.get('url') or chap_folder['id'], timeout=25).get('items', [])
                 for c_item in c_items:
                     if not _is_gdrive_folder(c_item):
                         _process_chapter_candidate(c_item, from_chapters_dir=True)
@@ -201,13 +216,13 @@ def discover_remote_novel_contents(folder_url_or_id, download_archives=True, inc
         # 3. Inspect Audio/ or Audios/ tree (direct MP3/Opus files + numbered subfolders)
         if include_audio_tree and audio_folder and audio_folder.get('id'):
             try:
-                a_items = _fetch_gdrive_folder_json(audio_folder.get('url') or audio_folder['id'], timeout=20).get('items', [])
+                a_items = _fetch_gdrive_folder_json(audio_folder.get('url') or audio_folder['id'], timeout=25).get('items', [])
                 for a_item in a_items:
                     aname = a_item.get('name', '').strip()
                     alow = aname.lower()
                     if _is_gdrive_folder(a_item) and a_item.get('id'):
                         try:
-                            sub_items = _fetch_gdrive_folder_json(a_item.get('url') or a_item['id'], timeout=15).get('items', [])
+                            sub_items = _fetch_gdrive_folder_json(a_item.get('url') or a_item['id'], timeout=25).get('items', [])
                             mp3s = [s for s in sub_items if s.get('name', '').lower().endswith(('.mp3', '.opus', '.m4a', '.m4b', '.wav'))]
                             epubs = [s for s in sub_items if s.get('name', '').lower().endswith('.epub')]
                             for m_it in mp3s:
