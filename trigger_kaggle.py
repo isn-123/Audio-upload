@@ -82,6 +82,8 @@ def main():
     novel_name = args.novel.strip()
     chapters = args.chapters.strip()
     count = args.count if args.count > 0 else (20 if chapters else 10)
+    chapter_by_chapter = bool(cfg.get("chapter_by_chapter", True))
+    upload_batch_size = 1 if (chapter_by_chapter and mode != "part_audio") else count
     upload_target = args.upload_target
     hf_token = (os.environ.get("HF_TOKEN") or "").strip()
     hf_repo = (os.environ.get("HF_REPO") or "ausable14/DB").strip()
@@ -236,7 +238,8 @@ def main():
                     f"PIPELINE_MODE = {json.dumps(mode)}\n",
                     f"NOVEL_NAME = {json.dumps(novel_name)}\n",
                     f"CHAPTERS = {json.dumps(chapters)}\n",
-                    f"CHAPTERS_PER_BATCH = {count}\n",
+                    f"EXTRACT_COUNT = {count}\n",
+                    f"CHAPTERS_PER_BATCH = {upload_batch_size}\n",
                     f"UPLOAD_TARGET = {json.dumps(upload_target)}\n",
                     f"RUNNER_ID = {runner_id}\n",
                     f"BATCH_LABEL = {json.dumps(batch_label)}\n",
@@ -248,7 +251,7 @@ def main():
                     f'    extract_cmd = ["python3", "-u", {json.dumps(engine_dir + "/extract_novel_chapters.py")}]\n',
                     '    if NOVEL_NAME: extract_cmd.extend(["--novel", NOVEL_NAME])\n',
                     '    if CHAPTERS: extract_cmd.extend(["--chapters", CHAPTERS])\n',
-                    '    if CHAPTERS_PER_BATCH: extract_cmd.extend(["--count", str(CHAPTERS_PER_BATCH)])\n',
+                    '    if EXTRACT_COUNT: extract_cmd.extend(["--count", str(EXTRACT_COUNT)])\n',
                     "    subprocess.run(extract_cmd, check=True)\n",
                 ],
             },

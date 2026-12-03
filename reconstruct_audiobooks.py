@@ -43,7 +43,7 @@ from audio_utils import (
     generate_srt_from_subtitles,
     get_audio_duration,
 )
-from audiobook_generator import clean_display_text, split_into_sentences
+from audiobook_generator import clean_display_text, sanitize_filename_component, split_into_sentences
 from cover_generator import generate_chapter_thumbnail, generate_series_assets_bundle
 from extract_novel_chapters import (
     _decode_escaped_unicode,
@@ -52,7 +52,7 @@ from extract_novel_chapters import (
     fetch_remote_novels,
     get_gdrive_url,
 )
-from hf_uploader import _update_remote_indexes, fetch_hf_db_records, upload_bundle_to_hf
+from hf_uploader import _update_remote_indexes, fetch_hf_db_records, upload_bundle_to_hf, upload_bundles_batch_to_hf
 from novel_info_manager import ensure_novel_assets, ensure_novel_font, get_novel_info
 
 
@@ -330,6 +330,60 @@ def detect_whisper_silence_gaps(
                 "max_db": max_db,
             })
     return dead_silences, non_speech_gaps
+
+
+def _refine_chapter_boundary_sec(
+    cur_run: dict,
+    next_run: dict,
+    whisper_segments: list[dict],
+    chapters: dict[int, dict],
+) -> float:
+    """
+    Snaps a multi-chapter split point cleanly to the exact Whisper silence pause
+    right before Chapter `next_run['chapter']` begins, avoiding mid-sentence cuts.
+    """
+    mid = round((cur_run["end"] + next_run["start"]) / 2.0, 3)
+    lo_bound = max(cur_run["start"] + 5.0, mid - 18.0)
+    hi_bound = min(next_run["end"] - 5.0, mid + 18.0)
+    if not whisper_segments or hi_bound <= lo_bound:
+        return max(cur_run["start"] + 1.0, mid)
+
+    cur_ch = int(cur_run["chapter"])
+    next_ch = int(next_run["chapter"])
+    near = [s for s in whisper_segments if float(s["end"]) >= lo_bound and float(s["start"]) <= hi_bound]
+    if len(near) < 2:
+        return max(cur_run["start"] + 1.0, mid)
+
+    ch_pat = re.compile(rf"\bchapter\s+{next_ch}\b", re.I)
+    for idx_s in range(1, len(near)):
+        if ch_pat.search(str(near[idx_s].get("text", ""))):
+            gap_mid = round((float(near[idx_s - 1]["end"]) + float(near[idx_s]["start"])) / 2.0, 3)
+            if cur_run["start"] + 1.0 < gap_mid < next_run["end"] - 1.0:
+                return gap_mid
+
+    cur_toks = set(chapters.get(cur_ch, {}).get("tokens", []))
+    next_toks = set(chapters.get(next_ch, {}).get("tokens", []))
+    best_split = mid
+    best_score = -1e9
+    for idx_s in range(len(near) - 1):
+        g_st = float(near[idx_s]["end"])
+        g_en = float(near[idx_s + 1]["start"])
+        gap_mid = round((g_st + g_en) / 2.0, 3)
+        if gap_mid <= cur_run["start"] + 1.0 or gap_mid >= next_run["end"] - 1.0:
+            continue
+        pause_dur = max(0.0, g_en - g_st)
+        left_txt = " ".join(s.get("text", "") for s in near[max(0, idx_s - 2) : idx_s + 1])
+        right_txt = " ".join(s.get("text", "") for s in near[idx_s + 1 : min(len(near), idx_s + 4)])
+        lt = set(_norm_tokens(left_txt))
+        rt = set(_norm_tokens(right_txt))
+        l_fit = (len(lt.intersection(cur_toks)) - len(lt.intersection(next_toks))) / max(1, len(lt)) if lt else 0.0
+        r_fit = (len(rt.intersection(next_toks)) - len(rt.intersection(cur_toks))) / max(1, len(rt)) if rt else 0.0
+        dist_pen = abs(gap_mid - mid) * 0.015
+        score = (l_fit + r_fit) + min(2.0, pause_dur) * 0.65 - dist_pen
+        if score > best_score:
+            best_score = score
+            best_split = gap_mid
+    return max(cur_run["start"] + 1.0, best_split)
 
 
 def align_and_audit_segments(
@@ -748,8 +802,8 @@ def align_and_audit_segments(
     if total_duration > 0 and clean_runs:
         clean_runs[0]["start"] = 0.0
         for idx in range(len(clean_runs) - 1):
-            mid = round((clean_runs[idx]["end"] + clean_runs[idx + 1]["start"]) / 2.0, 3)
-            clean_runs[idx]["end"] = max(clean_runs[idx]["start"] + 1.0, mid)
+            snapped = _refine_chapter_boundary_sec(clean_runs[idx], clean_runs[idx + 1], whisper_segments, chapters)
+            clean_runs[idx]["end"] = max(clean_runs[idx]["start"] + 1.0, snapped)
             clean_runs[idx + 1]["start"] = clean_runs[idx]["end"]
         clean_runs[-1]["end"] = round(total_duration, 3)
 
@@ -1037,6 +1091,31 @@ def build_aligned_subtitles_from_runs(
     return subs
 
 
+def _intersect_intervals(span_start: float, span_end: float, keep_intervals: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """Intersects `[span_start, span_end]` against retained `keep_intervals`."""
+    out = []
+    for ks, ke in keep_intervals or []:
+        a = max(float(span_start), float(ks))
+        b = min(float(span_end), float(ke))
+        if b > a + 0.1:
+            out.append((round(a, 3), round(b, 3)))
+    return out
+
+
+def _build_chapter_stem_and_title(novel_name: str, ch_num: int, ch_title: str) -> tuple[str, str, str]:
+    """Formats consistent chapter-by-chapter filename stem and clean titles."""
+    raw_t = str(ch_title or f"Chapter {ch_num}").strip()
+    clean_sub = re.sub(r"^(?:Chapter|Episode|Ch|Ep)\s*\d+\s*[-_ :]+", "", raw_t, flags=re.I).strip()
+    if clean_sub and not re.match(r"^(?:Chapter|Episode|Ch|Ep)\s*\d+$", clean_sub, flags=re.I):
+        safe_sub = sanitize_filename_component(clean_sub)[:90].strip(" .-_")
+        display_t = f"Chapter {ch_num}: {clean_sub}"
+        stem = f"{novel_name} - Chapter {ch_num} - {safe_sub}" if safe_sub else f"{novel_name} - Chapter {ch_num}"
+    else:
+        display_t = f"Chapter {ch_num}"
+        stem = f"{novel_name} - Chapter {ch_num}"
+    return stem, (clean_sub or display_t), display_t
+
+
 def _reencode_keep_intervals_to_opus(
     src_mp3: str,
     keep_intervals: list[tuple[float, float]],
@@ -1047,17 +1126,25 @@ def _reencode_keep_intervals_to_opus(
     """
     Re-encodes audio cleanly to Opus in a single pass. If keep_intervals omits confirmed
     invalid spans, splices retained intervals with smooth 25ms crossfade transitions.
+    For single-interval slices (e.g. per-chapter splitting), seeks directly for speed.
     """
-    if len(keep_intervals) <= 1 and (not keep_intervals or keep_intervals[0][0] <= 0.1):
-        cmd = [
-            "ffmpeg", "-y", "-hide_banner", "-loglevel", "warning",
-            "-i", src_mp3,
+    if len(keep_intervals) <= 1:
+        st = float(keep_intervals[0][0]) if keep_intervals else 0.0
+        en = float(keep_intervals[0][1]) if keep_intervals else 0.0
+        cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "warning"]
+        if st > 0.05:
+            cmd.extend(["-accurate_seek", "-ss", f"{st:.3f}"])
+        cmd.extend(["-i", src_mp3])
+        if en > st:
+            cmd.extend(["-t", f"{max(0.2, en - st):.3f}"])
+        elif en > 0:
+            cmd.extend(["-t", f"{en:.3f}"])
+        cmd.extend([
             "-map", "0:a", "-ac", "1", "-ar", str(sample_rate),
+            "-af", "afade=t=in:st=0:d=0.008",
             "-c:a", "libopus", "-b:a", f"{bitrate}k", "-vbr", "on", "-application", "audio", "-compression_level", "5",
             out_opus,
-        ]
-        if keep_intervals and keep_intervals[0][1] > 0:
-            cmd[5:5] = ["-t", f"{keep_intervals[0][1]:.3f}"]
+        ])
         res = subprocess.run(cmd, capture_output=True, text=True)
         return res.returncode == 0 and os.path.exists(out_opus) and os.path.getsize(out_opus) > 1024
 
@@ -1133,6 +1220,7 @@ def reconstruct_novel(
     defer_index: bool = False,
     records_out_path: str = None,
     audit_out_path: str = None,
+    split_chapters: bool = True,
 ) -> dict:
     """
     End-to-end reconstruction & alignment verification for `novel_name`.
@@ -1163,14 +1251,21 @@ def reconstruct_novel(
         if str(r.get("original_name", "")).lower().endswith((".opus", ".mp3", ".m4a", ".m4b"))
     }
     covered_ch_set = set()
+    single_covered_ch_set = set()
     for r in existing_records:
-        if str(r.get("original_name", "")).lower().endswith((".opus", ".mp3")):
-            if isinstance(r.get("chapters"), list):
-                covered_ch_set.update(r["chapters"])
+        orig_r = str(r.get("original_name", "")).lower()
+        if orig_r.endswith((".opus", ".mp3")):
+            chs = r.get("chapters")
+            if isinstance(chs, list) and chs:
+                covered_ch_set.update(chs)
+                if len(chs) == 1:
+                    single_covered_ch_set.update(chs)
             else:
-                _, s_c, e_c = _extract_part_and_range(r.get("original_name", ""))
+                _, s_c, e_c = _extract_part_and_range(orig_r)
                 if s_c is not None and e_c is not None:
                     covered_ch_set.update(range(s_c, e_c + 1))
+                    if s_c == e_c:
+                        single_covered_ch_set.add(s_c)
 
     ngram_index = build_chapter_ngram_index(chapters)
 
@@ -1231,9 +1326,10 @@ def reconstruct_novel(
             continue
 
         # Check if exact range already exists validly on HF
+        active_covered = single_covered_ch_set if split_chapters else covered_ch_set
         if not force_existing and nom_start is not None and nom_end is not None:
             expected_range = set(range(nom_start, nom_end + 1))
-            if expected_range.issubset(covered_ch_set) and not audit_only:
+            if expected_range.issubset(active_covered) and not audit_only:
                 print(f"[→] Skipping part {part_num:03d} ({nom_start}-{nom_end}): already covered validly on HF.", flush=True)
                 audit_report["skipped_existing_parts"].append({"part": part_num, "range": f"{nom_start}-{nom_end}"})
                 continue
@@ -1308,78 +1404,162 @@ def reconstruct_novel(
 
         # Reconstruct clean audio, timelines, subtitles, cover, and upload to HF
         keep_intervals = compute_keep_intervals(dur, audit["excluded_spans"]) if audit["excluded_spans"] else [(0.0, dur)]
-        clean_runs = []
-        for r in runs:
-            new_st = _remap_time_after_exclusions(r["start"], keep_intervals) if audit["excluded_spans"] else r["start"]
-            new_en = _remap_time_after_exclusions(r["end"], keep_intervals) if audit["excluded_spans"] else r["end"]
-            if new_en > new_st + 0.5:
-                clean_runs.append({
-                    "number": r["chapter"],
-                    "title": r["title"],
-                    "display_name": r["title"],
-                    "start": round(new_st, 3),
-                    "end": round(new_en, 3),
-                })
+        temp_opus_files = []
 
-        stem = f"{novel_name} - Chapters {range_label}" if "-" in range_label else f"{novel_name} - Chapter {range_label}"
-        out_opus = os.path.join(part_dir, f"{stem}.opus")
-        out_cover = os.path.join(part_dir, f"{stem}_cover.webp")
-        out_tl = os.path.join(part_dir, f"{stem}_timeline.json")
-        out_sub_json = os.path.join(part_dir, f"{stem}_subtitles.json")
-        out_srt = os.path.join(part_dir, f"{stem}_subtitles.srt")
-        out_lrc = os.path.join(part_dir, f"{stem}_subtitles.lrc")
+        def _build_and_embed_bundle(
+            *,
+            stem: str,
+            slice_intervals: list[tuple[float, float]],
+            tl_entries: list[dict],
+            subs_data: list[dict],
+            cover_title: str,
+            cover_num: str,
+            track_title: str,
+            comp_title: str,
+            chapter_range: str,
+            err_label: str,
+        ) -> dict:
+            out_opus = os.path.join(part_dir, f"{stem}.opus")
+            out_cover = os.path.join(part_dir, f"{stem}_cover.webp")
+            out_tl = os.path.join(part_dir, f"{stem}_timeline.json")
+            out_sub_json = os.path.join(part_dir, f"{stem}_subtitles.json")
+            out_srt = os.path.join(part_dir, f"{stem}_subtitles.srt")
+            out_lrc = os.path.join(part_dir, f"{stem}_subtitles.lrc")
 
-        if not _reencode_keep_intervals_to_opus(local_mp3, keep_intervals, out_opus, bitrate=64):
-            raise RuntimeError(f"Opus encoding failed for {raw_name}")
+            if not _reencode_keep_intervals_to_opus(local_mp3, slice_intervals, out_opus, bitrate=64):
+                raise RuntimeError(f"Opus encoding failed for {err_label}")
+            temp_opus_files.append(out_opus)
 
-        subs_data = build_aligned_subtitles_from_runs(runs, chapters, w_segs, keep_intervals if audit["excluded_spans"] else None)
-        with open(out_tl, "w", encoding="utf-8") as f:
-            json.dump(clean_runs, f, indent=2, ensure_ascii=False)
-        with open(out_sub_json, "w", encoding="utf-8") as f:
-            json.dump(subs_data, f, indent=2, ensure_ascii=False)
-        generate_srt_from_subtitles(subs_data, out_srt)
-        lrc_txt = generate_lrc_from_subtitles(subs_data, out_lrc)
+            with open(out_tl, "w", encoding="utf-8") as f:
+                json.dump(tl_entries, f, indent=2, ensure_ascii=False)
+            with open(out_sub_json, "w", encoding="utf-8") as f:
+                json.dump(subs_data, f, indent=2, ensure_ascii=False)
+            generate_srt_from_subtitles(subs_data, out_srt)
+            lrc_txt = generate_lrc_from_subtitles(subs_data, out_lrc)
 
-        generate_chapter_thumbnail(
-            series_title=novel_name,
-            chapter_title=f"Chapters {range_label}",
-            chapter_number=range_label,
-            author=info.get("author", ""),
-            output_path=out_cover,
-            cache_dir=part_dir,
-            input_dir="novel",
-        )
-        embed_chapters_into_audio(out_opus, clean_runs, series_title=novel_name, compilation_title=f"Chapters {range_label}", author=info.get("author", ""))
-        embed_cover_in_audio(
-            audio_path=out_opus,
-            cover_path=out_cover,
-            title=f"{novel_name} - Chapters {range_label}",
-            artist=info.get("author", ""),
-            album=novel_name,
-            track=range_label,
-            lyrics_lrc=lrc_txt[:65000] if lrc_txt else "",
-        )
-
-        if upload_hf:
-            res_map = upload_bundle_to_hf(
+            generate_chapter_thumbnail(
+                series_title=novel_name,
+                chapter_title=cover_title,
+                chapter_number=cover_num,
+                author=info.get("author", ""),
+                output_path=out_cover,
+                cache_dir=part_dir,
+                input_dir="novel",
+            )
+            embed_chapters_into_audio(out_opus, tl_entries, series_title=novel_name, compilation_title=comp_title, author=info.get("author", ""))
+            embed_cover_in_audio(
                 audio_path=out_opus,
                 cover_path=out_cover,
-                subtitles_path=out_sub_json,
-                timeline_path=out_tl,
-                srt_path=out_srt,
-                lrc_path=out_lrc,
-                repo_id=repo_id,
-                token=token,
-                path_in_repo=novel_name,
-                series_title=novel_name,
-                chapter_range=range_label,
-                package_as_zip=False,
-                defer_index=defer_index,
+                title=track_title,
+                artist=info.get("author", ""),
+                album=novel_name,
+                track=cover_num,
+                lyrics_lrc=lrc_txt[:65000] if lrc_txt else "",
             )
-            collected_hf_records.extend(res_map.get("all", []))
+            return {
+                "audio_path": out_opus,
+                "cover_path": out_cover,
+                "subtitles_path": out_sub_json,
+                "timeline_path": out_tl,
+                "srt_path": out_srt,
+                "lrc_path": out_lrc,
+                "chapter_range": chapter_range,
+                "series_title": novel_name,
+            }
+
+        part_bundles = []
+        if split_chapters:
+            for r in runs:
+                ch_num = int(r["chapter"])
+                if not force_existing and ch_num in single_covered_ch_set:
+                    print(f"  [→] Chapter {ch_num} already stored individually on HF; skipping.", flush=True)
+                    continue
+                ch_keep = _intersect_intervals(r["start"], r["end"], keep_intervals)
+                if not ch_keep:
+                    continue
+                stem, clean_sub, display_t = _build_chapter_stem_and_title(novel_name, ch_num, r.get("title"))
+                est_dur = max(0.5, sum(b - a for a, b in ch_keep) - 0.025 * max(0, len(ch_keep) - 1))
+                ch_timeline = [{"number": ch_num, "title": clean_sub, "display_name": display_t, "start": 0.0, "end": round(est_dur, 3)}]
+                ch_subs = build_aligned_subtitles_from_runs([r], chapters, w_segs, ch_keep)
+                part_bundles.append(
+                    _build_and_embed_bundle(
+                        stem=stem,
+                        slice_intervals=ch_keep,
+                        tl_entries=ch_timeline,
+                        subs_data=ch_subs,
+                        cover_title=display_t,
+                        cover_num=str(ch_num),
+                        track_title=f"{novel_name} - {display_t}",
+                        comp_title=display_t,
+                        chapter_range=str(ch_num),
+                        err_label=f"{raw_name} Chapter {ch_num}",
+                    )
+                )
+            part_summary["chapters_split"] = True
+            part_summary["chapter_files_generated"] = len(part_bundles)
+        else:
+            clean_runs = []
+            for r in runs:
+                new_st = _remap_time_after_exclusions(r["start"], keep_intervals) if audit["excluded_spans"] else r["start"]
+                new_en = _remap_time_after_exclusions(r["end"], keep_intervals) if audit["excluded_spans"] else r["end"]
+                if new_en > new_st + 0.5:
+                    clean_runs.append({
+                        "number": r["chapter"],
+                        "title": r["title"],
+                        "display_name": r["title"],
+                        "start": round(new_st, 3),
+                        "end": round(new_en, 3),
+                    })
+            stem = f"{novel_name} - Chapters {range_label}" if "-" in range_label else f"{novel_name} - Chapter {range_label}"
+            subs_data = build_aligned_subtitles_from_runs(runs, chapters, w_segs, keep_intervals if audit["excluded_spans"] else None)
+            part_bundles.append(
+                _build_and_embed_bundle(
+                    stem=stem,
+                    slice_intervals=keep_intervals,
+                    tl_entries=clean_runs,
+                    subs_data=subs_data,
+                    cover_title=f"Chapters {range_label}",
+                    cover_num=range_label,
+                    track_title=f"{novel_name} - Chapters {range_label}",
+                    comp_title=f"Chapters {range_label}",
+                    chapter_range=range_label,
+                    err_label=raw_name,
+                )
+            )
+            part_summary["chapters_split"] = False
+
+        if upload_hf and part_bundles:
+            if len(part_bundles) == 1:
+                b0 = part_bundles[0]
+                res_map = upload_bundle_to_hf(
+                    audio_path=b0["audio_path"],
+                    cover_path=b0["cover_path"],
+                    subtitles_path=b0["subtitles_path"],
+                    timeline_path=b0["timeline_path"],
+                    srt_path=b0["srt_path"],
+                    lrc_path=b0["lrc_path"],
+                    repo_id=repo_id,
+                    token=token,
+                    path_in_repo=novel_name,
+                    series_title=novel_name,
+                    chapter_range=b0["chapter_range"],
+                    package_as_zip=False,
+                    defer_index=defer_index,
+                )
+                collected_hf_records.extend(res_map.get("all", []))
+            else:
+                recs = upload_bundles_batch_to_hf(
+                    bundles=part_bundles,
+                    repo_id=repo_id,
+                    token=token,
+                    path_in_repo=novel_name,
+                    series_title=novel_name,
+                    defer_index=defer_index,
+                )
+                collected_hf_records.extend(recs)
 
         # Clean large MP3/Opus files between parts to save disk space and checkpoint immediately
-        for fp in (local_mp3, out_opus):
+        for fp in (local_mp3, *temp_opus_files):
             try:
                 if os.path.exists(fp):
                     os.remove(fp)
@@ -1490,6 +1670,8 @@ if __name__ == "__main__":
     parser.add_argument("--audit-out", help="Output path for alignment audit JSON")
     parser.add_argument("--work-dir", help="Optional scratch directory for downloaded audio and caches")
     parser.add_argument("--merge-records-dir", help="Merge all deferred records_*.json inside directory to HF")
+    parser.add_argument("--split-chapters", action="store_true", dest="split_chapters", default=True, help="Split aligned audiobooks into individual chapter-by-chapter releases (default)")
+    parser.add_argument("--merged", action="store_false", dest="split_chapters", help="Upload a single multi-chapter compilation per part instead of splitting per chapter")
     args = parser.parse_args()
 
     if args.merge_records_dir:
@@ -1534,5 +1716,6 @@ if __name__ == "__main__":
         defer_index=args.defer_index,
         records_out_path=args.records_out,
         audit_out_path=args.audit_out,
+        split_chapters=args.split_chapters,
     )
     print(json.dumps(report, indent=2, ensure_ascii=False))

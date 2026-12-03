@@ -64,15 +64,15 @@ Configure these in **Settings → Secrets and variables → Actions** before run
 
 ## 📁 Project Layout
 
-- `audiobook_generator.py` — Text extraction, narration cleaning, continuous multi-paragraph Fish Audio S2.1 synthesis (`max_words=420`, `latency=balanced`, `temperature=0.75`, `top_p=0.75`, space-joined narrative flow without `\n\n` prosody resets), cover art, and subtitle generation
+- `audiobook_generator.py` — Text extraction, narration cleaning, whole-chapter continuous Fish Audio S2.1 synthesis (`max_words=3000`, `chunk_length=300`, `condition_on_previous_chunks=true`, `latency=balanced`, `temperature=0.75`, `top_p=0.75`, streaming download, space-joined narrative flow with guaranteed paragraph-end punctuation), cover art, and subtitle generation
 - `cover_generator.py` — Novel-specific `.otf`/`.ttf` custom font renderer generating `1280x720` chapter thumbnails, `800x1200` (2:3) series covers, and `1920x1080` (16:9) series hero posters in WebP/JPEG
-- `audio_mastering.py` — Chunk validation, ultra-gentle `-68dB` boundary conditioning, inter-chunk RMS balancing (`max_shift=4.5dB`, deadband `1.2dB`), smooth cosine crossfades with zero static noise, transparent 2-pass `-18 LUFS` linear normalization (no highpass thinning or compression), Whisper alignment
+- `audio_mastering.py` — Chunk validation, leading-only `-72dB` dead-air conditioning (`trim_trailing=False` to preserve trailing breath tails), `0.38s` `paragraph_pause_sec` for multi-chunk boundaries, inter-chunk RMS balancing (`max_shift=4.5dB`, deadband `1.2dB`), smooth cosine crossfades with zero static noise, transparent 2-pass `-18 LUFS` linear normalization, Whisper alignment
 - `audio_utils.py` — Duration probing, lossless audio stitching, SRT/LRC generation, chapter & WebP/JPEG cover embedding
 - `ambient_mixer.py` — Optional EQ-shaped rain/thunder ambient mixer (`normalize=0`)
-- `generate_and_upload.py` — Batch orchestrator & release dispatcher (`hf`, `telegram`, `none`)
+- `generate_and_upload.py` — Chapter-by-chapter batch orchestrator (`chapter_by_chapter: true`, `chapters_per_batch=1` default) & release dispatcher (`hf`, `telegram`, `none`)
 - `stitch_and_upload.py` — Multi-runner audio part stitcher
 - `extract_novel_chapters.py`, `novel_info_manager.py`, `matrix_scheduler.py` — GDrive (hierarchical `Audio/|Chapters/|Metadata/` + flat folders, with exponential-backoff retries on transient TLS/network timeouts) and local ZIP chapter/font/asset ingestion & `state.json` scheduler
-- `reconstruct_audiobooks.py` — Resumable existing-audiobook reconstructor, silence/corruption detector, Whisper-to-text alignment auditor (flagging uncertain LOTM mismatches for review & coalescing brief sandwich flickers), and HF bundle uploader
+- `reconstruct_audiobooks.py` — Resumable existing-audiobook reconstructor with default `--split-chapters` chapter-by-chapter extraction (boundary-snapped to Whisper chapter pauses, batched HF commits via `upload_bundles_batch_to_hf`), silence/corruption detector, Whisper-to-text alignment auditor, and HF bundle uploader
 - `optimize_hf_images.py` — Idempotent one-time Hugging Face image WebP optimizer preserving references & verifying replacements
 - `trigger_novels_stream_sync.py` — NovelsStream `/api/ext/sync` trigger & job-status poller (uses `NOVELS_STREAM_API_KEY` env secret)
 - `hf_uploader.py`, `telegram_uploader.py`, `telegram_tracker.py`, `telegram_bot.py` — Delivery & monitoring integrations

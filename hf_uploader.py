@@ -602,6 +602,151 @@ def analyze_chapter_coverage(
     }
 
 
+def _build_bundle_entries(
+    *,
+    audio_path: str = None,
+    cover_path: str = None,
+    subtitles_path: str = None,
+    srt_path: str = None,
+    lrc_path: str = None,
+    timeline_path: str = None,
+    chapter_range: str = "",
+    series_title: str = "",
+    folder: str = "",
+    repo_id: str = "ausable14/DB",
+    worker_url: str = "https://dl.e-ux.workers.dev",
+) -> tuple[dict, list, list]:
+    """Builds disguised HF CommitOperationAdd ops + db records for one chapter/release bundle."""
+    items = []
+    if audio_path and os.path.exists(audio_path):
+        items.append(("audio", audio_path))
+    if cover_path and os.path.exists(cover_path):
+        items.append(("cover", cover_path))
+    if srt_path and os.path.exists(srt_path):
+        items.append(("srt", srt_path))
+    if lrc_path and os.path.exists(lrc_path):
+        items.append(("lrc", lrc_path))
+    if subtitles_path and os.path.exists(subtitles_path):
+        items.append(("subtitles", subtitles_path))
+    if timeline_path and os.path.exists(timeline_path):
+        items.append(("timeline", timeline_path))
+
+    start_ch, end_ch = _parse_chapter_bounds(chapter_range)
+    records_by_role = {}
+    new_records = []
+    file_entries = []
+    seen_remote_paths = set()
+
+    for role, fpath in items:
+        orig_name = os.path.basename(fpath)
+        fid, disg_name = generate_disguised_name(fpath)
+        remote_path = f"{folder}/{disg_name}" if folder else disg_name
+        file_mb = round(os.path.getsize(fpath) / (1024 * 1024), 2)
+
+        if remote_path not in seen_remote_paths:
+            seen_remote_paths.add(remote_path)
+            file_entries.append((role, orig_name, fpath, remote_path, file_mb))
+
+        rec = {
+            "id": fid,
+            "role": "chapter_audio" if role == "audio" else role,
+            "original_name": orig_name,
+            "disguised_name": disg_name,
+            "path": remote_path,
+            "size_mb": file_mb,
+            "series": series_title,
+            "direct_url": f"https://huggingface.co/datasets/{repo_id}/resolve/main/{remote_path}",
+            "download_url": f"{worker_url}/?repo={repo_id}&file={remote_path}&name={urllib.parse.quote(orig_name)}",
+            "uploaded_at": _utc_iso(),
+        }
+        if role == "audio" and start_ch is not None and end_ch is not None:
+            rec.update({
+                "chapter_range": chapter_range,
+                "start_chapter": start_ch,
+                "end_chapter": end_ch,
+                "chapters_count": end_ch - start_ch + 1,
+                "chapters": list(range(start_ch, end_ch + 1)),
+            })
+        records_by_role[role] = rec
+        new_records.append(rec)
+
+    return records_by_role, new_records, file_entries
+
+
+def upload_bundles_batch_to_hf(
+    bundles: list[dict],
+    repo_id: str = None,
+    token: str = None,
+    path_in_repo: str = None,
+    repo_type: str = "dataset",
+    series_title: str = "",
+    defer_index: bool = False,
+    max_files_per_commit: int = 120,
+) -> list[dict]:
+    """
+    Uploads multiple chapter bundles into batched atomic HF commits (up to
+    `max_files_per_commit` files per commit) to eliminate per-chapter commit spam
+    and stay well under Hugging Face rate limits.
+    """
+    token = token or os.getenv("HF_TOKEN")
+    repo_id = repo_id or os.getenv("HF_REPO", "ausable14/DB")
+    path_in_repo = path_in_repo if path_in_repo is not None else os.getenv("HF_FOLDER", "")
+    if not token:
+        raise ValueError("HF_TOKEN is required for Hugging Face upload.")
+    if not bundles:
+        return []
+    if HfApi is None:
+        raise ImportError("huggingface_hub package is not installed.")
+
+    folder = path_in_repo.strip("/") if path_in_repo else (series_title.strip() if series_title else "")
+    worker_url = os.getenv("WORKER_URL", "https://dl.e-ux.workers.dev").rstrip("/")
+    api = HfApi(token=token)
+
+    all_records = []
+    pending_ops = []
+    seen_remote_paths = set()
+    st_all = time.time()
+
+    for b in bundles:
+        _, recs, entries = _build_bundle_entries(
+            audio_path=b.get("audio_path"),
+            cover_path=b.get("cover_path"),
+            subtitles_path=b.get("subtitles_path"),
+            srt_path=b.get("srt_path"),
+            lrc_path=b.get("lrc_path"),
+            timeline_path=b.get("timeline_path"),
+            chapter_range=str(b.get("chapter_range") or ""),
+            series_title=b.get("series_title") or series_title,
+            folder=folder,
+            repo_id=repo_id,
+            worker_url=worker_url,
+        )
+        all_records.extend(recs)
+        for role, orig_name, fpath, remote_path, file_mb in entries:
+            if remote_path in seen_remote_paths:
+                continue
+            seen_remote_paths.add(remote_path)
+            if CommitOperationAdd is not None and callable(getattr(api, "create_commit", None)):
+                pending_ops.append(CommitOperationAdd(path_in_repo=remote_path, path_or_fileobj=fpath))
+            else:
+                _hf_call_with_backoff(api.upload_file, path_or_fileobj=fpath, path_in_repo=remote_path, repo_id=repo_id, repo_type=repo_type, label=f"HF {role}")
+
+    if pending_ops:
+        chunk_sz = max(1, int(max_files_per_commit or 120))
+        total_chunks = (len(pending_ops) + chunk_sz - 1) // chunk_sz
+        for c_idx in range(0, len(pending_ops), chunk_sz):
+            batch_ops = pending_ops[c_idx : c_idx + chunk_sz]
+            part_no = (c_idx // chunk_sz) + 1
+            msg = f"Upload {series_title or 'Audiobook'} chapter batch {part_no}/{total_chunks} ({len(bundles)} chapters, {len(batch_ops)} files)"
+            _hf_commit_operations(api, repo_id, repo_type, batch_ops, msg)
+        print(f"[✓] [HF] Batched upload: {len(bundles)} chapter(s), {len(pending_ops)} file(s) in {total_chunks} commit(s) ({time.time() - st_all:.1f}s)", flush=True)
+
+    if all_records and not defer_index:
+        _update_remote_indexes(api, repo_id, repo_type, token, folder, all_records)
+
+    return all_records
+
+
 def upload_bundle_to_hf(
     video_path: str = None,
     cover_path: str = None,
@@ -751,35 +896,27 @@ def upload_bundle_to_hf(
         return records_by_role
 
     # Standard Audio-First Individual Assets Upload (novels-stream-web native compatible)
-    items = []
-    if audio_path and os.path.exists(audio_path):
-        items.append(("audio", audio_path))
-    if cover_path and os.path.exists(cover_path):
-        items.append(("cover", cover_path))
-    if srt_path and os.path.exists(srt_path):
-        items.append(("srt", srt_path))
-    if lrc_path and os.path.exists(lrc_path):
-        items.append(("lrc", lrc_path))
-    if subtitles_path and os.path.exists(subtitles_path):
-        items.append(("subtitles", subtitles_path))
-    if timeline_path and os.path.exists(timeline_path):
-        items.append(("timeline", timeline_path))
+    records_by_role, new_records, file_entries = _build_bundle_entries(
+        audio_path=audio_path,
+        cover_path=cover_path,
+        subtitles_path=subtitles_path,
+        srt_path=srt_path,
+        lrc_path=lrc_path,
+        timeline_path=timeline_path,
+        chapter_range=chapter_range,
+        series_title=series_title,
+        folder=folder,
+        repo_id=repo_id,
+        worker_url=worker_url,
+    )
 
-    print(f"\n[HF] Uploading audio bundle ({len(items)} files) to '{repo_id}/{folder}':", flush=True)
-    for role, p in items:
-        print(f"  • {role.upper()}: {os.path.basename(p)}", flush=True)
+    print(f"\n[HF] Uploading audio bundle ({len(file_entries)} files) to '{repo_id}/{folder}':", flush=True)
+    for role, orig_name, _, _, _ in file_entries:
+        print(f"  • {role.upper()}: {orig_name}", flush=True)
 
-    records_by_role = {}
-    new_records = []
     commit_ops = []
-
     st_all = time.time()
-    for role, fpath in items:
-        orig_name = os.path.basename(fpath)
-        fid, disg_name = generate_disguised_name(fpath)
-        remote_path = f"{folder}/{disg_name}" if folder else disg_name
-        file_mb = round(os.path.getsize(fpath) / (1024 * 1024), 2)
-
+    for role, orig_name, fpath, remote_path, file_mb in file_entries:
         if CommitOperationAdd is not None and callable(getattr(api, "create_commit", None)):
             commit_ops.append(CommitOperationAdd(path_in_repo=remote_path, path_or_fileobj=fpath))
             print(f"  • Queued [{role.upper()}] '{orig_name}' ({file_mb:.2f} MB) -> {remote_path}", flush=True)
@@ -788,29 +925,6 @@ def upload_bundle_to_hf(
             _hf_call_with_backoff(api.upload_file, path_or_fileobj=fpath, path_in_repo=remote_path, repo_id=repo_id, repo_type=repo_type, label=f"HF {role}")
             elapsed = time.time() - st
             print(f"[✓] [HF] [{role.upper()}] '{orig_name}' ({file_mb:.2f} MB in {elapsed:.1f}s)", flush=True)
-
-        rec = {
-            "id": fid,
-            "role": "chapter_audio" if role == "audio" else role,
-            "original_name": orig_name,
-            "disguised_name": disg_name,
-            "path": remote_path,
-            "size_mb": file_mb,
-            "series": series_title,
-            "direct_url": f"https://huggingface.co/datasets/{repo_id}/resolve/main/{remote_path}",
-            "download_url": f"{worker_url}/?repo={repo_id}&file={remote_path}&name={urllib.parse.quote(orig_name)}",
-            "uploaded_at": _utc_iso(),
-        }
-        if role == "audio" and start_ch is not None and end_ch is not None:
-            rec.update({
-                "chapter_range": chapter_range,
-                "start_chapter": start_ch,
-                "end_chapter": end_ch,
-                "chapters_count": end_ch - start_ch + 1,
-                "chapters": list(range(start_ch, end_ch + 1)),
-            })
-        records_by_role[role] = rec
-        new_records.append(rec)
 
     if commit_ops:
         _hf_commit_operations(

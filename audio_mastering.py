@@ -295,12 +295,13 @@ def condition_chunk_wav(
     sample_rate: int = 48000,
     channels: int = 1,
     trim_silence: bool = True,
+    trim_trailing: bool = False,
     fade_ms: float = 4.0,
 ) -> float:
     """
     Normalizes sample rate/channels to uniform 48kHz PCM WAV, gently trims only
-    deep dead silence (-60dB) while keeping natural vocal breath tails intact,
-    and applies subtle anti-click edge envelopes.
+    leading digital dead silence (-72dB) while keeping trailing vocal breath tails
+    and intra-chunk pauses intact, and applies subtle anti-click edge envelopes.
     Returns exact conditioned duration in seconds.
     """
     os.makedirs(os.path.dirname(os.path.abspath(out_wav_path)), exist_ok=True)
@@ -308,13 +309,10 @@ def condition_chunk_wav(
 
     base_filters = [f"aresample={sample_rate}"]
     if trim_silence:
-        # Trim only true digital silence (-68dB) so natural breath tails & vocal warmth stay intact
-        trim_filter = (
-            "silenceremove=start_periods=1:start_duration=0.06:start_threshold=-68dB,"
-            "areverse,"
-            "silenceremove=start_periods=1:start_duration=0.06:start_threshold=-68dB,"
-            "areverse"
-        )
+        # Trim only leading true digital silence (-72dB); preserve trailing breath decay unless explicitly requested
+        trim_filter = "silenceremove=start_periods=1:start_duration=0.06:start_threshold=-72dB"
+        if trim_trailing:
+            trim_filter += ",areverse,silenceremove=start_periods=1:start_duration=0.12:start_threshold=-72dB,areverse"
         filters = base_filters + [trim_filter]
     else:
         filters = base_filters
@@ -529,7 +527,7 @@ def assemble_and_master_chapter(
     target_lra: float = 14.0,
     sample_rate: int = 48000,
     title_pause_sec: float = 0.55,
-    paragraph_pause_sec: float = 0.0,
+    paragraph_pause_sec: float = 0.38,
     scene_pause_sec: float = 0.85,
     chunk_crossfade_ms: float = 24.0,
     normalize_chunk_rms: bool = True,

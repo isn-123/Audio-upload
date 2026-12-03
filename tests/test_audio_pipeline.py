@@ -1301,14 +1301,21 @@ class TestOptimizationReconstructionAndSync(unittest.TestCase):
         paragraphs = [
             "Chapter 3259: A Lofty Guest",
             "On a day like any other, cold winds rose above the fields.",
+            "[Skill Acquired]",
             "The realm was located on the far periphery of the Empire.",
             "There were mundane soldiers and myriad civilians.",
         ]
-        recs = ag.build_chunks_with_metadata(paragraphs, max_words=420, expressions=False, min_words=20)
+        recs = ag.build_chunks_with_metadata(paragraphs, expressions=False)
         self.assertEqual(len(recs), 2)
         self.assertNotIn("\n", recs[1]["spoken"])
-        self.assertIn("fields. The realm", recs[1]["spoken"])
+        # Cleaned bracket ending with comma must become a period at paragraph end so pauses are preserved
+        self.assertIn("Skill Acquired. The realm", recs[1]["spoken"])
         self.assertIn("\n\n", recs[1]["display"])
+
+        # Whole-chapter ~1600-word narration must stay in ONE continuous body chunk by default
+        long_paras = ["Chapter 1: Long Continuous"] + [" ".join(["word"] * 80) + "." for _ in range(20)]
+        long_recs = ag.build_chunks_with_metadata(long_paras, expressions=False)
+        self.assertEqual(len(long_recs), 2)
 
         cfg_path = os.path.join(REPO_ROOT, "config.json")
         with open(cfg_path, "r", encoding="utf-8") as cf:
@@ -1317,7 +1324,11 @@ class TestOptimizationReconstructionAndSync(unittest.TestCase):
         self.assertGreaterEqual(cfg["top_p"], 0.7)
         self.assertEqual(cfg["latency"], "balanced")
         self.assertFalse(cfg["expressions"])
-        self.assertEqual(cfg["paragraph_pause_sec"], 0.0)
+        self.assertGreaterEqual(cfg["max_words_per_chunk"], 2500)
+        self.assertGreater(cfg["paragraph_pause_sec"], 0.25)
+        self.assertTrue(cfg["chapter_by_chapter"])
+        self.assertTrue(cfg["split_reconstructed_chapters"])
+        self.assertEqual(cfg["chapters_per_batch"], 1)
 
     def test_call_tts_api_preserves_sampling_after_prosody_422(self):
         valid_wav = _make_sine_wav_bytes(0.6)
@@ -1371,6 +1382,142 @@ class TestOptimizationReconstructionAndSync(unittest.TestCase):
             filter_args = " ".join(" ".join(c) for c in ffmpeg_cmds)
             self.assertNotIn("highpass=f=75", filter_args)
             self.assertNotIn("acompressor", filter_args)
+            self.assertNotIn("areverse", filter_args)
+
+    def test_chapter_by_chapter_split_and_boundary_snapping(self):
+        import reconstruct_audiobooks as ra
+
+        ch1_txt = " ".join(f"klein crimson moon backlund token{i}" for i in range(40))
+        ch2_txt = " ".join(f"roselle diary grey fog sefirah token{i}" for i in range(40))
+        chapters = {
+            1: {"number": 1, "title": "Chapter 1: Crimson", "sentences_display": [ch1_txt], "tokens": ra._norm_tokens(ch1_txt)},
+            2: {"number": 2, "title": "Chapter 2: Situation", "sentences_display": [ch2_txt], "tokens": ra._norm_tokens(ch2_txt)},
+        }
+        # Explicit spoken "Chapter 2" announcement with pause between 48.0s and 49.4s
+        w_segs = [
+            {"start": 0.5, "end": 48.0, "text": ch1_txt},
+            {"start": 49.4, "end": 51.0, "text": "Chapter 2 Situation"},
+            {"start": 51.2, "end": 95.0, "text": ch2_txt},
+        ]
+        snapped = ra._refine_chapter_boundary_sec(
+            {"chapter": 1, "start": 0.0, "end": 50.0},
+            {"chapter": 2, "start": 46.0, "end": 95.0},
+            w_segs,
+            chapters,
+        )
+        self.assertAlmostEqual(snapped, 48.7, places=2)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_chapters = {
+                1: {**chapters[1], "opening_tokens": chapters[1]["tokens"][:20]},
+                2: {**chapters[2], "opening_tokens": chapters[2]["tokens"][:20]},
+            }
+            fake_discovered = {
+                "audio_items": [{
+                    "audio_item": {
+                        "id": "lotm_p1",
+                        "name": "001 - Lord of the Mysteries Chapter 1-2.mp3",
+                        "size": 0,
+                        "download": "https://dl.example/001.mp3",
+                    }
+                }]
+            }
+            fake_audit = {
+                "chapter_runs": [
+                    {"chapter": 1, "title": "Chapter 1: Crimson", "start": 0.0, "end": 48.7, "confidence": 0.9},
+                    {"chapter": 2, "title": "Chapter 2: Situation", "start": 48.7, "end": 96.0, "confidence": 0.9},
+                ],
+                "excluded_spans": [],
+                "skipped_chapters": [],
+                "anomalies": [],
+                "needs_manual_review": False,
+                "review_reasons": [],
+            }
+            encoded_calls = []
+
+            def fake_enc(src, keeps, out_opus, **kw):
+                encoded_calls.append((keeps, os.path.basename(out_opus)))
+                with open(out_opus, "wb") as f:
+                    f.write(b"OggS" * 512)
+                return True
+
+            def _fake_dl(u, d, **kw):
+                with open(d, "wb") as f:
+                    f.write(b"\xff\xfb\x90\x00" * 64)
+
+            def _fake_thumb(**kw):
+                with open(kw["output_path"], "wb") as f:
+                    f.write(b"RIFF\x00\x00\x00\x00WEBPVP8 ")
+                return True
+
+            records_out = os.path.join(tmp, "records.json")
+            with patch.dict(os.environ, {"HF_TOKEN": "hf_test_dummy"}), \
+                 patch.object(ra, "load_all_novel_chapters", return_value=(fake_chapters, fake_discovered)), \
+                 patch.object(ra, "ensure_novel_assets", return_value={}), \
+                 patch.object(ra, "ensure_novel_font", return_value=None), \
+                 patch.object(ra, "fetch_hf_db_records", return_value=[]), \
+                 patch.object(ra, "_stream_download_with_retry", side_effect=_fake_dl), \
+                 patch.object(ra, "get_audio_duration", return_value=96.0), \
+                 patch.object(ra, "detect_audio_silences", return_value=[]), \
+                 patch.object(ra, "transcribe_audio_cached", return_value=w_segs), \
+                 patch.object(ra, "detect_whisper_silence_gaps", return_value=([], [])), \
+                 patch.object(ra, "align_and_audit_segments", return_value=fake_audit), \
+                 patch.object(ra, "_reencode_keep_intervals_to_opus", side_effect=fake_enc), \
+                 patch.object(ra, "generate_chapter_thumbnail", side_effect=_fake_thumb), \
+                 patch.object(ra, "embed_chapters_into_audio", return_value=True), \
+                 patch.object(ra, "embed_cover_in_audio", return_value=True), \
+                 patch.object(ra, "upload_bundles_batch_to_hf", return_value=[{"id": "c1"}, {"id": "c2"}]) as mock_batch:
+                rep = ra.reconstruct_novel(
+                    novel_name="Lord of the Mysteries",
+                    parts_filter="1",
+                    upload_hf=True,
+                    defer_index=True,
+                    work_dir=tmp,
+                    records_out_path=records_out,
+                    split_chapters=True,
+                )
+            self.assertEqual(len(encoded_calls), 2)
+            self.assertEqual(encoded_calls[0][1], "Lord of the Mysteries - Chapter 1 - Crimson.opus")
+            self.assertEqual(encoded_calls[1][1], "Lord of the Mysteries - Chapter 2 - Situation.opus")
+            self.assertTrue(rep["processed_parts"][0]["chapters_split"])
+            self.assertEqual(rep["processed_parts"][0]["chapter_files_generated"], 2)
+            mock_batch.assert_called_once()
+            self.assertEqual([b["chapter_range"] for b in mock_batch.call_args.kwargs["bundles"]], ["1", "2"])
+
+    def test_upload_bundles_batch_to_hf_chunks_commits(self):
+        import hf_uploader as hfu
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bundles = []
+            for ch in range(1, 4):
+                aud = os.path.join(tmp, f"ch{ch}.opus")
+                cov = os.path.join(tmp, f"ch{ch}_cover.webp")
+                with open(aud, "wb") as f:
+                    f.write(f"opus-{ch}".encode())
+                with open(cov, "wb") as f:
+                    f.write(f"webp-{ch}".encode())
+                bundles.append({"audio_path": aud, "cover_path": cov, "chapter_range": str(ch)})
+
+            fake_api = MagicMock()
+            with patch.object(hfu, "HfApi", return_value=fake_api), \
+                 patch.object(hfu, "CommitOperationAdd", side_effect=lambda **kw: kw), \
+                 patch.object(hfu, "_hf_commit_operations") as mock_commit, \
+                 patch.object(hfu, "_update_remote_indexes") as mock_idx:
+                recs = hfu.upload_bundles_batch_to_hf(
+                    bundles=bundles,
+                    repo_id="ausable14/DB",
+                    token="hf_dummy",
+                    path_in_repo="Lord of the Mysteries",
+                    series_title="Lord of the Mysteries",
+                    defer_index=True,
+                    max_files_per_commit=4,
+                )
+            # 3 chapters x 2 files = 6 files -> 2 commits of <=4 files when max_files_per_commit=4
+            self.assertEqual(mock_commit.call_count, 2)
+            mock_idx.assert_not_called()
+            self.assertEqual(len(recs), 6)
+            aud_recs = [r for r in recs if r["role"] == "chapter_audio"]
+            self.assertEqual([r["chapters"] for r in aud_recs], [[1], [2], [3]])
 
 
 if __name__ == "__main__":

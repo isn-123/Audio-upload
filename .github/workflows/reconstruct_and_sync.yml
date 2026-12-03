@@ -49,6 +49,11 @@ on:
         required: false
         type: boolean
         default: false
+      split_chapters:
+        description: 'Split reconstructed audiobooks into separate chapter-by-chapter files on HF'
+        required: false
+        type: boolean
+        default: true
 
 jobs:
   plan-slices:
@@ -144,6 +149,9 @@ jobs:
           if [ "${{ github.event.inputs.attach_kaggle }}" = "true" ]; then
             CMD="$CMD --attach-only"
           fi
+          if [ "${{ github.event.inputs.split_chapters }}" = "false" ]; then
+            CMD="$CMD --merged"
+          fi
           eval $CMD
           ls -lh artifacts_out/
 
@@ -162,6 +170,9 @@ jobs:
           fi
           if [ "${{ github.event.inputs.audit_only }}" = "true" ]; then
             CMD="$CMD --audit-only --no-upload"
+          fi
+          if [ "${{ github.event.inputs.split_chapters }}" = "false" ]; then
+            CMD="$CMD --merged"
           fi
           eval $CMD
 

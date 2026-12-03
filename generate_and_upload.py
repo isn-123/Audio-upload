@@ -901,11 +901,14 @@ def main():
         except Exception:
             pass
 
+    chapter_by_chapter = bool(config.get("chapter_by_chapter", True))
     chapters_per_batch = (
         args.chapters_per_batch
         if args.chapters_per_batch is not None
-        else (novel_cpv or config.get("chapters_per_batch") or config.get("chapters_per_video") or 10)
+        else (1 if chapter_by_chapter else (novel_cpv or config.get("chapters_per_batch") or config.get("chapters_per_video") or 1))
     )
+    if chapters_per_batch == 1:
+        print("[i] Chapter-by-chapter mode active: each chapter will be stored separately.", flush=True)
 
     input_path = args.input or "./chapters"
     if os.path.isdir(input_path):

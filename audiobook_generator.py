@@ -472,15 +472,22 @@ def _join_spoken_continuously(segments: list) -> str:
     """
     Joins consecutive spoken paragraphs using single spaces instead of `\\n\\n`
     so Fish Audio S2.1 maintains continuous prosody across paragraph transitions
-    instead of restarting vocal cadence at every newline boundary.
+    instead of restarting vocal cadence at every newline boundary, while guaranteeing
+    sentence-stop punctuation at every paragraph boundary so pauses are never skipped.
     """
     out = []
     for seg in segments:
         s = (seg or "").strip()
         if not s:
             continue
-        if out and out[-1][-1].isalnum():
-            out[-1] = out[-1] + "."
+        if out:
+            prev = out[-1].rstrip()
+            if prev.endswith((",", ";", ":", "-", "–")):
+                prev = prev[:-1].rstrip()
+            if prev and not prev.endswith((".", "!", "?", "…")):
+                if not (prev.endswith(('"', "”", "'", "’")) and len(prev) >= 2 and prev[-2] in ".!?…"):
+                    prev = prev + "."
+            out[-1] = prev
         out.append(s)
     return " ".join(out)
 
@@ -488,10 +495,10 @@ def _join_spoken_continuously(segments: list) -> str:
 def build_chunks_with_metadata(
     paragraphs: list,
     paragraphs_display: list = None,
-    max_words: int = 420,
+    max_words: int = 3000,
     expressions: bool = False,
     expression_intensity: str = "subtle",
-    min_words: int = 0,
+    min_words: int = 120,
 ) -> list:
     """
     Builds ordered TTS chunk records preserving structural metadata:
@@ -655,7 +662,7 @@ def build_chunks_with_metadata(
     return chunks
 
 
-def chunk_text(paragraphs, paragraphs_display=None, max_words=420, expressions=False, expression_intensity="subtle", min_words=0):
+def chunk_text(paragraphs, paragraphs_display=None, max_words=3000, expressions=False, expression_intensity="subtle", min_words=120):
     """
     Backward-compatible chunking wrapper returning `(chunks_spoken, chunks_display)`.
     """
@@ -918,11 +925,19 @@ def call_tts_api(
     delay = 2.0
     for attempt in range(1, max_retries + 1):
         try:
-            response = requests.post(url, headers=headers, json=payload, timeout=(15, 180))
+            response = requests.post(url, headers=headers, json=payload, timeout=(20, 420), stream=True)
             if response.status_code == 200:
-                valid, reason, _ = validate_audio_bytes(response.content, format, word_count=word_count)
+                audio_bytes = b""
+                iter_fn = getattr(response, "iter_content", None)
+                if callable(iter_fn):
+                    parts = [c for c in iter_fn(chunk_size=65536) if isinstance(c, (bytes, bytearray)) and c]
+                    if parts:
+                        audio_bytes = b"".join(parts)
+                if not audio_bytes and isinstance(getattr(response, "content", None), (bytes, bytearray)):
+                    audio_bytes = bytes(response.content)
+                valid, reason, _ = validate_audio_bytes(audio_bytes, format, word_count=word_count)
                 if valid:
-                    return response.content
+                    return audio_bytes
                 print(f"{WARN} Corrupt/empty TTS response on attempt {attempt}/{max_retries}: {reason}")
                 if attempt < max_retries:
                     time.sleep(delay)
@@ -993,8 +1008,8 @@ def main():
     parser.add_argument("-m", "--model", default=cfg.get("model", "s2.1-pro-free"), help="Fish Audio TTS Model.")
     parser.add_argument("-s", "--speed", type=float, default=float(cfg.get("speed", 1.0)), help="Speech speed multiplier.")
     parser.add_argument("-l", "--latency", default=cfg.get("latency", "balanced"), choices=["normal", "balanced", "low"], help="Latency selection.")
-    parser.add_argument("-w", "--max-words", type=int, default=int(cfg.get("max_words_per_chunk", 420)), help="Maximum words per TTS request chunk.")
-    parser.add_argument("--min-words", type=int, default=int(cfg.get("min_words_per_chunk", 85)), help="Minimum words before merging short trailing paragraphs.")
+    parser.add_argument("-w", "--max-words", type=int, default=int(cfg.get("max_words_per_chunk", 3000)), help="Maximum words per TTS request chunk.")
+    parser.add_argument("--min-words", type=int, default=int(cfg.get("min_words_per_chunk", 120)), help="Minimum words before merging short trailing paragraphs.")
     parser.add_argument("-e", "--expressions", action="store_true", default=bool(cfg.get("expressions", False)), help="Enable Fish Audio S2.1 inline [emotion] expression tags.")
     parser.add_argument("--no-expressions", action="store_false", dest="expressions", help="Disable inline emotional expression tags.")
     parser.add_argument("--expression-intensity", default=cfg.get("expression_intensity", "subtle"), choices=["off", "subtle", "balanced"], help="Emotion tagging density.")
@@ -1286,7 +1301,7 @@ def main():
             target_lra=float(cfg.get("target_lra", 14.0)),
             sample_rate=sample_rate,
             title_pause_sec=float(cfg.get("title_pause_sec", 0.55)),
-            paragraph_pause_sec=float(cfg.get("paragraph_pause_sec", 0.0)),
+            paragraph_pause_sec=float(cfg.get("paragraph_pause_sec", 0.38)),
             scene_pause_sec=float(cfg.get("scene_pause_sec", 0.85)),
             chunk_crossfade_ms=float(cfg.get("chunk_crossfade_ms", 24.0)),
             normalize_chunk_rms=bool(cfg.get("normalize_chunk_rms", True)),
