@@ -1,6 +1,6 @@
 # 🎧 Audio-Only Novel Audiobook Generator & Auto-Uploader
 
-An automated Python suite that extracts Web Novels and Light Novels from Google Drive (`gdrive-index-worker`), local ZIPs, or `missed_ch/`, synthesizes speech with **Fish Audio S2.1**, applies studio voice mastering (lossless WAV synthesis, EBU R128 `-16 LUFS` normalization, structural pauses, and single-pass Opus/MP3 encoding), generates sentence-level synced subtitles (`.srt`, `.lrc`, `_subtitles.json`), embeds cover art and chapter markers, and publishes releases to **Hugging Face (`ausable14/DB`)**, **Telegram**, or local `./output/`.
+An automated Python suite that extracts Web Novels and Light Novels from Google Drive (`gdrive-index-worker`), local ZIPs, or `missed_ch/`, synthesizes speech with **Fish Audio S2.1**, preserves natural pauses & uncompressed dynamics (lossless WAV synthesis, deterministic structural silences, and single-pass Opus/MP3 encoding), generates sentence-level synced subtitles (`.srt`, `.lrc`, `_subtitles.json`), embeds cover art and chapter markers, and publishes releases to **Hugging Face (`ausable14/DB`)**, **Telegram**, or local `./output/`.
 
 ---
 
@@ -8,10 +8,9 @@ An automated Python suite that extracts Web Novels and Light Novels from Google 
 
 - **Pure Audio Pipeline (No Video Rendering Overhead)**: Skips 12fps frame rendering and defaults Kaggle runners to **unlimited CPU** (zero weekly GPU quota burned).
 - **Lossless Intermediate WAV + Single-Pass Encoding**: Synthesizes chunks in lossless PCM WAV, eliminating double-lossy compression artifacts and Ogg boundary clicks.
-- **Continuous Studio Narration (`audio_mastering.py` & `audiobook_generator.py`)**:
-  - Groups consecutive narrative paragraphs into larger coherent blocks (`max_words=420`, `min_words=85`) with Fish Audio S2.1 long-form continuity (`latency=normal`, `chunk_length=300`, `condition_on_previous_chunks=true`).
-  - Preserves natural vocal breath tails (`-60dB` floor trim), equalizes inter-chunk RMS loudness before assembly, and uses smooth equal-power cosine crossfades & ultra-quiet `-64 dBFS` room-tone transitions (`0.14s` breath pause, `0.65s` after chapter titles, `0.90s` at scene breaks `***`/`---`).
-  - Applies high-pass rumble filtering (`75 Hz`), gentle vocal compression, and **two-pass EBU R128 loudness normalization** (`-16 LUFS`, `-1.5 dBTP`).
+- **Natural Paragraph Cadence & Zero Skipped Silences (`audio_mastering.py` & `audiobook_generator.py`)**:
+  - Synthesizes each chapter body continuously (`max_words=3000`, `min_words=120`) while keeping `\n\n` paragraph breaks intact and sending clean `YouTube-upload` Fish Audio defaults (`latency=balanced`, `speed=1.0`, no forced `chunk_length`/`prosody`/`temperature` overrides).
+  - Preserves 100% of natural breaths, pauses, and vocal dynamics by disabling `silenceremove`, overlap crossfades (`chunk_crossfade_ms=0.0`), static comfort-noise floors, and non-linear `loudnorm` compression by default (opt-in via `--trim-silence` / `--loudnorm`), while keeping deterministic structural pauses (`0.55s` after titles, `0.38s` between chunks if split, `0.85s` at scene breaks).
 - **Fixed & Upgraded Fish Audio S2.1 Expressions**:
   - Sanitizes text *before* injecting Fish Audio S2.1 inline `[emotion]` cues (`[whispering]`, `[chuckle]`, `[laughing]`, `[shouting]`, `[sad]`, `[sigh]`, `[angry]`, `[gasping]`, `[excited]`) so tags survive into the TTS payload.
   - Passes S2.1 sampling & prosody tuning (`temperature`, `top_p`, `chunk_length`, `prosody`) with automatic schema fallback and audio byte/duration validation on every chunk.
@@ -64,9 +63,9 @@ Configure these in **Settings → Secrets and variables → Actions** before run
 
 ## 📁 Project Layout
 
-- `audiobook_generator.py` — Text extraction, narration cleaning, whole-chapter continuous Fish Audio S2.1 synthesis (`max_words=3000`, `chunk_length=300`, `condition_on_previous_chunks=true`, `latency=balanced`, `temperature=0.75`, `top_p=0.75`, streaming download, space-joined narrative flow with guaranteed paragraph-end punctuation), cover art, and subtitle generation
+- `audiobook_generator.py` — Text extraction, narration cleaning, whole-chapter continuous Fish Audio S2.1 synthesis (`max_words=3000`, `latency=balanced`, native API defaults matching `YouTube-upload`, streaming download, preserved `\n\n` paragraph pauses with guaranteed paragraph-end punctuation), cover art, and subtitle generation
 - `cover_generator.py` — Novel-specific `.otf`/`.ttf` custom font renderer generating `1280x720` chapter thumbnails, `800x1200` (2:3) series covers, and `1920x1080` (16:9) series hero posters in WebP/JPEG
-- `audio_mastering.py` — Chunk validation, leading-only `-72dB` dead-air conditioning (`trim_trailing=False` to preserve trailing breath tails), `0.38s` `paragraph_pause_sec` for multi-chunk boundaries, inter-chunk RMS balancing (`max_shift=4.5dB`, deadband `1.2dB`), smooth cosine crossfades with zero static noise, transparent 2-pass `-18 LUFS` linear normalization, Whisper alignment
+- `audio_mastering.py` — Chunk validation, non-destructive WAV assembly (`trim_silence=False`, `chunk_crossfade_ms=0.0`, `apply_loudnorm=False` by default to match `YouTube-upload` dynamics & pauses), `0.38s` `paragraph_pause_sec` for multi-chunk boundaries, optional inter-chunk RMS safety balancing, Whisper alignment
 - `audio_utils.py` — Duration probing, lossless audio stitching, SRT/LRC generation, chapter & WebP/JPEG cover embedding
 - `ambient_mixer.py` — Optional EQ-shaped rain/thunder ambient mixer (`normalize=0`)
 - `generate_and_upload.py` — Chapter-by-chapter batch orchestrator (`chapter_by_chapter: true`, `chapters_per_batch=1` default, concurrent multi-chapter synthesis with locked index updates) & release dispatcher (`hf`, `telegram`, `none`)

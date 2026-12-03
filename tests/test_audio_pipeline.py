@@ -217,8 +217,16 @@ class TestAudioValidationAndMastering(unittest.TestCase):
         resp_422.json.return_value = {"detail": "unexpected field prosody"}
         resp_200 = MagicMock(status_code=200, content=valid_wav)
 
+        # Clean default payload matches YouTube-upload (omits temperature, top_p, chunk_length, condition_on_previous_chunks, prosody)
+        with patch("audiobook_generator.requests.post", return_value=resp_200) as mock_clean:
+            out_clean = ag.call_tts_api("test-key", "Hello Sunny", "voice-1", format="wav")
+            self.assertEqual(out_clean, valid_wav)
+            sent_payload = mock_clean.call_args.kwargs["json"]
+            for omitted in ("temperature", "top_p", "chunk_length", "condition_on_previous_chunks", "prosody"):
+                self.assertNotIn(omitted, sent_payload)
+
         with patch("audiobook_generator.requests.post", side_effect=[resp_422, resp_200]) as mock_post:
-            out = ag.call_tts_api("test-key", "Hello Sunny", "voice-1", format="wav")
+            out = ag.call_tts_api("test-key", "Hello Sunny", "voice-1", format="wav", include_prosody=True)
             self.assertEqual(out, valid_wav)
             self.assertEqual(mock_post.call_count, 2)
             second_payload = mock_post.call_args_list[1].kwargs["json"]
@@ -1303,13 +1311,16 @@ class TestOptimizationReconstructionAndSync(unittest.TestCase):
             "On a day like any other, cold winds rose above the fields.",
             "[Skill Acquired]",
             "The realm was located on the far periphery of the Empire.",
-            "There were mundane soldiers and myriad civilians.",
+            '“Something is wrong...”',
         ]
         recs = ag.build_chunks_with_metadata(paragraphs, expressions=False)
         self.assertEqual(len(recs), 2)
-        self.assertNotIn("\n", recs[1]["spoken"])
+        # Paragraph breaks (\n\n) must stay intact inside continuous body chunks so Fish Audio pauses naturally
+        self.assertIn("\n\n", recs[1]["spoken"])
         # Cleaned bracket ending with comma must become a period at paragraph end so pauses are preserved
-        self.assertIn("Skill Acquired. The realm", recs[1]["spoken"])
+        self.assertIn("Skill Acquired.\n\nThe realm", recs[1]["spoken"])
+        # Closing quote after ellipsis must not receive a stray space before the quote
+        self.assertIn('“Something is wrong...”', recs[1]["spoken"])
         self.assertIn("\n\n", recs[1]["display"])
 
         # Whole-chapter ~1600-word narration must stay in ONE continuous body chunk by default
@@ -1320,10 +1331,15 @@ class TestOptimizationReconstructionAndSync(unittest.TestCase):
         cfg_path = os.path.join(REPO_ROOT, "config.json")
         with open(cfg_path, "r", encoding="utf-8") as cf:
             cfg = json.load(cf)
-        self.assertGreaterEqual(cfg["temperature"], 0.7)
-        self.assertGreaterEqual(cfg["top_p"], 0.7)
+        self.assertIsNone(cfg["temperature"])
+        self.assertIsNone(cfg["top_p"])
+        self.assertIsNone(cfg["chunk_length"])
+        self.assertIsNone(cfg["condition_on_previous_chunks"])
         self.assertEqual(cfg["latency"], "balanced")
         self.assertFalse(cfg["expressions"])
+        self.assertFalse(cfg["trim_silence"])
+        self.assertFalse(cfg["apply_loudnorm"])
+        self.assertEqual(cfg["chunk_crossfade_ms"], 0.0)
         self.assertGreaterEqual(cfg["max_words_per_chunk"], 2500)
         self.assertGreater(cfg["paragraph_pause_sec"], 0.25)
         self.assertTrue(cfg["chapter_by_chapter"])
@@ -1337,14 +1353,17 @@ class TestOptimizationReconstructionAndSync(unittest.TestCase):
         resp_200 = MagicMock(status_code=200, content=valid_wav)
 
         with patch("audiobook_generator.requests.post", side_effect=[resp_422, resp_200]) as mock_post:
-            out = ag.call_tts_api("test-key", "Hello Sunny", "voice-1", format="wav")
+            out = ag.call_tts_api(
+                "test-key", "Hello Sunny", "voice-1", format="wav",
+                temperature=0.75, top_p=0.75, include_prosody=True,
+            )
         self.assertEqual(out, valid_wav)
         second_payload = mock_post.call_args_list[1].kwargs["json"]
         self.assertNotIn("prosody", second_payload)
         self.assertEqual(second_payload["temperature"], 0.75)
         self.assertEqual(second_payload["top_p"], 0.75)
 
-    def test_mastering_avoids_highpass_compression_and_synthetic_static(self):
+    def test_mastering_avoids_highpass_compression_silenceremove_and_static_by_default(self):
         with tempfile.TemporaryDirectory() as tmp:
             raw0 = os.path.join(tmp, "chunk_000.wav")
             raw1 = os.path.join(tmp, "chunk_001.wav")
@@ -1383,6 +1402,8 @@ class TestOptimizationReconstructionAndSync(unittest.TestCase):
             self.assertNotIn("highpass=f=75", filter_args)
             self.assertNotIn("acompressor", filter_args)
             self.assertNotIn("areverse", filter_args)
+            self.assertNotIn("silenceremove", filter_args)
+            self.assertNotIn("loudnorm", filter_args)
 
     def test_chapter_by_chapter_split_and_boundary_snapping(self):
         import reconstruct_audiobooks as ra

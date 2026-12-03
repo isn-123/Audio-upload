@@ -294,14 +294,14 @@ def condition_chunk_wav(
     out_wav_path: str,
     sample_rate: int = 48000,
     channels: int = 1,
-    trim_silence: bool = True,
+    trim_silence: bool = False,
     trim_trailing: bool = False,
-    fade_ms: float = 4.0,
+    fade_ms: float = 0.0,
 ) -> float:
     """
-    Normalizes sample rate/channels to uniform 48kHz PCM WAV, gently trims only
-    leading digital dead silence (-72dB) while keeping trailing vocal breath tails
-    and intra-chunk pauses intact, and applies subtle anti-click edge envelopes.
+    Normalizes sample rate/channels to uniform 48kHz PCM WAV while preserving
+    Fish Audio's natural leading/trailing breaths and intra-chunk silences intact
+    (silence trimming only runs when `trim_silence=True`).
     Returns exact conditioned duration in seconds.
     """
     os.makedirs(os.path.dirname(os.path.abspath(out_wav_path)), exist_ok=True)
@@ -522,6 +522,8 @@ def assemble_and_master_chapter(
     bitrate: int = 64,
     opus_application: str = "audio",
     master_audio: bool = True,
+    trim_silence: bool = False,
+    apply_loudnorm: bool = False,
     target_lufs: float = -18.0,
     target_tp: float = -1.5,
     target_lra: float = 14.0,
@@ -529,17 +531,18 @@ def assemble_and_master_chapter(
     title_pause_sec: float = 0.55,
     paragraph_pause_sec: float = 0.38,
     scene_pause_sec: float = 0.85,
-    chunk_crossfade_ms: float = 24.0,
+    chunk_crossfade_ms: float = 0.0,
     normalize_chunk_rms: bool = True,
     ambient_audio: str = "none",
     ambient_volume: float = 0.0,
     metadata: dict = None,
 ) -> list:
     """
-    Conditions all chunk audio files cleanly, balances only significant chunk-to-chunk
-    RMS offsets without altering intra-chunk dynamics, joins narrative chunks seamlessly
-    with smooth equal-power cosine crossfades and pure digital silence (no artificial
-    synthetic static noise), applies transparent EBU R128 normalization, and encodes once.
+    Normalizes sample rate/channels across chunk WAVs without stripping breaths or
+    silences (`trim_silence=False` default), optionally balances large inter-chunk
+    RMS offsets, inserts deterministic structural silences without overlap-shaving
+    (`chunk_crossfade_ms=0.0` default), preserves natural vocal dynamics unless
+    `apply_loudnorm=True`, and encodes once to final target format.
     """
     conditioned_dir = os.path.join(cache_dir, "conditioned")
     os.makedirs(conditioned_dir, exist_ok=True)
@@ -555,7 +558,7 @@ def assemble_and_master_chapter(
 
     cond_paths = []
     is_title_flags = []
-    edge_fade = 3.0 if (master_audio and chunk_crossfade_ms > 0) else (6.0 if master_audio else 0.0)
+    edge_fade = 3.0 if (master_audio and chunk_crossfade_ms > 0) else 0.0
     for idx, item in enumerate(chunk_items):
         raw_p = item["path"]
         cond_p = os.path.join(conditioned_dir, f"cond_{idx:03d}.wav")
@@ -564,7 +567,7 @@ def assemble_and_master_chapter(
             cond_p,
             sample_rate=sample_rate,
             channels=1,
-            trim_silence=master_audio,
+            trim_silence=bool(master_audio and trim_silence),
             fade_ms=edge_fade,
         )
         cond_paths.append(cond_p)
@@ -631,7 +634,7 @@ def assemble_and_master_chapter(
             cursor += d
 
     mastered_wav = os.path.join(conditioned_dir, "mastered_voice.wav")
-    if master_audio and master_voice_wav(
+    if master_audio and apply_loudnorm and master_voice_wav(
         assembled_wav,
         mastered_wav,
         target_lufs=target_lufs,
