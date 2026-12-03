@@ -64,9 +64,9 @@ Configure these in **Settings → Secrets and variables → Actions** before run
 
 ## 📁 Project Layout
 
-- `audiobook_generator.py` — Text extraction, narration cleaning, continuous multi-paragraph Fish Audio S2.1 synthesis (`max_words=420`, `latency=normal`), cover art, and subtitle generation
+- `audiobook_generator.py` — Text extraction, narration cleaning, continuous multi-paragraph Fish Audio S2.1 synthesis (`max_words=420`, `latency=balanced`, `temperature=0.75`, `top_p=0.75`, space-joined narrative flow without `\n\n` prosody resets), cover art, and subtitle generation
 - `cover_generator.py` — Novel-specific `.otf`/`.ttf` custom font renderer generating `1280x720` chapter thumbnails, `800x1200` (2:3) series covers, and `1920x1080` (16:9) series hero posters in WebP/JPEG
-- `audio_mastering.py` — Chunk validation, gentle `-60dB` boundary conditioning, inter-chunk RMS loudness balancing, smooth cosine crossfades & room-tone transitions, 2-pass `-16 LUFS` mastering, Whisper alignment
+- `audio_mastering.py` — Chunk validation, ultra-gentle `-68dB` boundary conditioning, inter-chunk RMS balancing (`max_shift=4.5dB`, deadband `1.2dB`), smooth cosine crossfades with zero static noise, transparent 2-pass `-18 LUFS` linear normalization (no highpass thinning or compression), Whisper alignment
 - `audio_utils.py` — Duration probing, lossless audio stitching, SRT/LRC generation, chapter & WebP/JPEG cover embedding
 - `ambient_mixer.py` — Optional EQ-shaped rain/thunder ambient mixer (`normalize=0`)
 - `generate_and_upload.py` — Batch orchestrator & release dispatcher (`hf`, `telegram`, `none`)

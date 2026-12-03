@@ -1297,6 +1297,81 @@ class TestOptimizationReconstructionAndSync(unittest.TestCase):
         self.assertFalse(any(a.get("type") == "out_of_order_chapter" for a in res["anomalies"]))
         self.assertTrue(any(a.get("type") == "ignored_outlier_window_match" and a.get("chapter") == 2285 for a in res["anomalies"]))
 
+    def test_continuous_paragraph_joining_and_natural_tts_defaults(self):
+        paragraphs = [
+            "Chapter 3259: A Lofty Guest",
+            "On a day like any other, cold winds rose above the fields.",
+            "The realm was located on the far periphery of the Empire.",
+            "There were mundane soldiers and myriad civilians.",
+        ]
+        recs = ag.build_chunks_with_metadata(paragraphs, max_words=420, expressions=False, min_words=20)
+        self.assertEqual(len(recs), 2)
+        self.assertNotIn("\n", recs[1]["spoken"])
+        self.assertIn("fields. The realm", recs[1]["spoken"])
+        self.assertIn("\n\n", recs[1]["display"])
+
+        cfg_path = os.path.join(REPO_ROOT, "config.json")
+        with open(cfg_path, "r", encoding="utf-8") as cf:
+            cfg = json.load(cf)
+        self.assertGreaterEqual(cfg["temperature"], 0.7)
+        self.assertGreaterEqual(cfg["top_p"], 0.7)
+        self.assertEqual(cfg["latency"], "balanced")
+        self.assertFalse(cfg["expressions"])
+        self.assertEqual(cfg["paragraph_pause_sec"], 0.0)
+
+    def test_call_tts_api_preserves_sampling_after_prosody_422(self):
+        valid_wav = _make_sine_wav_bytes(0.6)
+        resp_422 = MagicMock(status_code=422, text='{"detail":"unexpected field prosody"}')
+        resp_422.json.return_value = {"detail": "unexpected field prosody"}
+        resp_200 = MagicMock(status_code=200, content=valid_wav)
+
+        with patch("audiobook_generator.requests.post", side_effect=[resp_422, resp_200]) as mock_post:
+            out = ag.call_tts_api("test-key", "Hello Sunny", "voice-1", format="wav")
+        self.assertEqual(out, valid_wav)
+        second_payload = mock_post.call_args_list[1].kwargs["json"]
+        self.assertNotIn("prosody", second_payload)
+        self.assertEqual(second_payload["temperature"], 0.75)
+        self.assertEqual(second_payload["top_p"], 0.75)
+
+    def test_mastering_avoids_highpass_compression_and_synthetic_static(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            raw0 = os.path.join(tmp, "chunk_000.wav")
+            raw1 = os.path.join(tmp, "chunk_001.wav")
+            with open(raw0, "wb") as f:
+                f.write(_make_sine_wav_bytes(0.6))
+            with open(raw1, "wb") as f:
+                f.write(_make_sine_wav_bytes(0.8))
+            out_opus = os.path.join(tmp, "final.opus")
+            ffmpeg_cmds = []
+
+            def fake_run(cmd, *args, **kwargs):
+                ffmpeg_cmds.append(list(cmd))
+                res = MagicMock()
+                res.returncode = 0
+                res.stderr = '{"input_i": "-21.0", "input_tp": "-3.0", "input_lra": "8.0", "input_thresh": "-31.0", "target_offset": "3.0"}'
+                target = cmd[-1]
+                if target != "-" and not target.endswith(".txt"):
+                    with open(target, "wb") as tf:
+                        tf.write(_make_sine_wav_bytes(0.6) if target.endswith(".wav") else b"OggS" + b"\x00" * 1024)
+                return res
+
+            with patch("audio_mastering.subprocess.run", side_effect=fake_run), \
+                 patch("audio_mastering.create_comfort_noise_wav") as mock_noise:
+                audio_mastering.assemble_and_master_chapter(
+                    chunk_items=[
+                        {"path": raw0, "is_title": True, "scene_break_after": False},
+                        {"path": raw1, "is_title": False, "scene_break_after": False},
+                    ],
+                    cache_dir=tmp,
+                    output_path=out_opus,
+                    audio_format="opus",
+                    bitrate=64,
+                )
+            mock_noise.assert_not_called()
+            filter_args = " ".join(" ".join(c) for c in ffmpeg_cmds)
+            self.assertNotIn("highpass=f=75", filter_args)
+            self.assertNotIn("acompressor", filter_args)
+
 
 if __name__ == "__main__":
     unittest.main()

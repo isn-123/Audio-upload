@@ -468,11 +468,28 @@ def split_into_sentences(text: str) -> list:
     return [s.strip() for s in sentences if s.strip()]
 
 
+def _join_spoken_continuously(segments: list) -> str:
+    """
+    Joins consecutive spoken paragraphs using single spaces instead of `\\n\\n`
+    so Fish Audio S2.1 maintains continuous prosody across paragraph transitions
+    instead of restarting vocal cadence at every newline boundary.
+    """
+    out = []
+    for seg in segments:
+        s = (seg or "").strip()
+        if not s:
+            continue
+        if out and out[-1][-1].isalnum():
+            out[-1] = out[-1] + "."
+        out.append(s)
+    return " ".join(out)
+
+
 def build_chunks_with_metadata(
     paragraphs: list,
     paragraphs_display: list = None,
     max_words: int = 420,
-    expressions: bool = True,
+    expressions: bool = False,
     expression_intensity: str = "subtle",
     min_words: int = 0,
 ) -> list:
@@ -529,7 +546,7 @@ def build_chunks_with_metadata(
         nonlocal cur_spk, cur_disp_sents, cur_words
         if cur_spk:
             chunks.append({
-                "spoken": "\n\n".join(cur_spk),
+                "spoken": _join_spoken_continuously(cur_spk),
                 "display": "\n\n".join(cur_disp_sents),
                 "sentences_display": list(cur_disp_sents),
                 "is_title": is_title,
@@ -627,7 +644,7 @@ def build_chunks_with_metadata(
                 and not prev["scene_break_after"]
                 and (prev_wc + ch_wc) <= int(max_words * 1.35)
             ):
-                prev["spoken"] = prev["spoken"] + "\n\n" + ch["spoken"]
+                prev["spoken"] = _join_spoken_continuously([prev["spoken"], ch["spoken"]])
                 prev["display"] = prev["display"] + "\n\n" + ch["display"]
                 prev["sentences_display"].extend(ch["sentences_display"])
                 prev["scene_break_after"] = ch["scene_break_after"]
@@ -853,18 +870,19 @@ def call_tts_api(
     reference_id,
     model="s2.1-pro-free",
     speed=1.0,
-    latency="normal",
+    latency="balanced",
     format="wav",
     bitrate=None,
-    temperature=0.55,
-    top_p=0.65,
+    temperature=0.75,
+    top_p=0.75,
     chunk_length=300,
     condition_on_previous_chunks=True,
     max_retries=5,
 ):
     """
-    Invokes Fish Audio /v1/tts with S2.1 long-form continuity prosody & sampling parameters,
-    audio integrity verification, automatic payload fallback, and exponential backoff.
+    Invokes Fish Audio /v1/tts with natural expressive sampling (`temperature=0.75`,
+    `top_p=0.75`), continuous conditioning, audio integrity verification, staged payload
+    fallback (preserving temperature/top_p if prosody is rejected), and exponential backoff.
     """
     url = "https://api.fish.audio/v1/tts"
     headers = {
@@ -884,7 +902,7 @@ def call_tts_api(
         "top_p": top_p,
         "chunk_length": chunk_length,
         "condition_on_previous_chunks": condition_on_previous_chunks,
-        "prosody": {"speed": speed, "volume": 0, "normalize_loudness": True},
+        "prosody": {"speed": speed, "volume": 0},
     }
 
     if format == "opus" and bitrate is not None:
@@ -893,6 +911,7 @@ def call_tts_api(
         payload["mp3_bitrate"] = int(bitrate if bitrate < 1000 else bitrate // 1000)
 
     payload = {k: v for k, v in payload.items() if v is not None}
+    sampling_keys = {"text", "reference_id", "format", "speed", "normalize", "latency", "temperature", "top_p", "chunk_length", "opus_bitrate", "mp3_bitrate"}
     minimal_keys = {"text", "reference_id", "format", "speed", "normalize", "latency", "opus_bitrate", "mp3_bitrate"}
     word_count = len(text.split())
 
@@ -919,11 +938,16 @@ def call_tts_api(
 
             print(f"{WARN} API Error {response.status_code} on attempt {attempt}/{max_retries}: {err_msg}")
 
-            # Automatic schema fallback if endpoint rejects extended S2 parameters
-            if response.status_code in (400, 422) and any(k not in minimal_keys for k in payload):
-                print(f"{INFO} Retrying with minimal compatible TTS payload...")
-                payload = {k: v for k, v in payload.items() if k in minimal_keys}
-                continue
+            # Automatic schema fallback: strip optional wrapper fields first, preserving temperature/top_p
+            if response.status_code in (400, 422):
+                if any(k not in sampling_keys for k in payload):
+                    print(f"{INFO} Retrying TTS without prosody wrapper fields...")
+                    payload = {k: v for k, v in payload.items() if k in sampling_keys}
+                    continue
+                if any(k not in minimal_keys for k in payload):
+                    print(f"{INFO} Retrying with minimal compatible TTS payload...")
+                    payload = {k: v for k, v in payload.items() if k in minimal_keys}
+                    continue
 
             if response.status_code in [429, 500, 502, 503, 504]:
                 print(f"{INFO} Retrying in {delay:.1f}s...")
@@ -968,18 +992,18 @@ def main():
     parser.add_argument("-v", "--voice-id", default=cfg.get("voice_id", "fb4f1d2e535b4cfd89bb9e0d169f4e9f"), help="Fish Audio Reference Voice ID.")
     parser.add_argument("-m", "--model", default=cfg.get("model", "s2.1-pro-free"), help="Fish Audio TTS Model.")
     parser.add_argument("-s", "--speed", type=float, default=float(cfg.get("speed", 1.0)), help="Speech speed multiplier.")
-    parser.add_argument("-l", "--latency", default=cfg.get("latency", "normal"), choices=["normal", "balanced", "low"], help="Latency selection.")
+    parser.add_argument("-l", "--latency", default=cfg.get("latency", "balanced"), choices=["normal", "balanced", "low"], help="Latency selection.")
     parser.add_argument("-w", "--max-words", type=int, default=int(cfg.get("max_words_per_chunk", 420)), help="Maximum words per TTS request chunk.")
     parser.add_argument("--min-words", type=int, default=int(cfg.get("min_words_per_chunk", 85)), help="Minimum words before merging short trailing paragraphs.")
-    parser.add_argument("-e", "--expressions", action="store_true", default=bool(cfg.get("expressions", True)), help="Enable Fish Audio S2.1 inline [emotion] expression tags.")
+    parser.add_argument("-e", "--expressions", action="store_true", default=bool(cfg.get("expressions", False)), help="Enable Fish Audio S2.1 inline [emotion] expression tags.")
     parser.add_argument("--no-expressions", action="store_false", dest="expressions", help="Disable inline emotional expression tags.")
     parser.add_argument("--expression-intensity", default=cfg.get("expression_intensity", "subtle"), choices=["off", "subtle", "balanced"], help="Emotion tagging density.")
-    parser.add_argument("--temperature", type=float, default=float(cfg.get("temperature", 0.55)), help="Fish Audio sampling temperature.")
-    parser.add_argument("--top-p", type=float, default=float(cfg.get("top_p", 0.65)), help="Fish Audio nucleus sampling top_p.")
+    parser.add_argument("--temperature", type=float, default=float(cfg.get("temperature", 0.75)), help="Fish Audio sampling temperature.")
+    parser.add_argument("--top-p", type=float, default=float(cfg.get("top_p", 0.75)), help="Fish Audio nucleus sampling top_p.")
     parser.add_argument("--chunk-length", type=int, default=int(cfg.get("chunk_length", 300)), help="Fish Audio internal chunk_length.")
-    parser.add_argument("--master", action="store_true", dest="master_audio", default=bool(cfg.get("master_audio", True)), help="Synthesize WAV chunks + master dynamics/EBU R128 loudness + single-pass encode.")
+    parser.add_argument("--master", action="store_true", dest="master_audio", default=bool(cfg.get("master_audio", True)), help="Synthesize WAV chunks + gentle EBU R128 loudness normalization + single-pass encode.")
     parser.add_argument("--no-master", action="store_false", dest="master_audio", help="Skip WAV mastering and merge direct TTS chunks.")
-    parser.add_argument("--target-lufs", type=float, default=float(cfg.get("target_lufs", -16.0)), help="EBU R128 integrated loudness target (LUFS).")
+    parser.add_argument("--target-lufs", type=float, default=float(cfg.get("target_lufs", -18.0)), help="EBU R128 integrated loudness target (LUFS).")
     parser.add_argument("--ambient", default=cfg.get("ambient_audio", "none"), choices=["none", "rain"], help="Optional ambient background audio.")
     parser.add_argument("--ambient-volume", type=float, default=float(cfg.get("ambient_volume", 0.0)), help="Ambient background volume (0.0 - 0.3).")
     parser.add_argument("--align", default=cfg.get("subtitle_alignment", "cadence"), choices=["cadence", "whisper"], help="Subtitle timestamp alignment mode.")
@@ -1259,12 +1283,12 @@ def main():
             master_audio=True,
             target_lufs=args.target_lufs,
             target_tp=float(cfg.get("target_tp", -1.5)),
-            target_lra=float(cfg.get("target_lra", 11.0)),
+            target_lra=float(cfg.get("target_lra", 14.0)),
             sample_rate=sample_rate,
-            title_pause_sec=float(cfg.get("title_pause_sec", 0.65)),
-            paragraph_pause_sec=float(cfg.get("paragraph_pause_sec", 0.14)),
-            scene_pause_sec=float(cfg.get("scene_pause_sec", 0.90)),
-            chunk_crossfade_ms=float(cfg.get("chunk_crossfade_ms", 28.0)),
+            title_pause_sec=float(cfg.get("title_pause_sec", 0.55)),
+            paragraph_pause_sec=float(cfg.get("paragraph_pause_sec", 0.0)),
+            scene_pause_sec=float(cfg.get("scene_pause_sec", 0.85)),
+            chunk_crossfade_ms=float(cfg.get("chunk_crossfade_ms", 24.0)),
             normalize_chunk_rms=bool(cfg.get("normalize_chunk_rms", True)),
             ambient_audio=args.ambient,
             ambient_volume=args.ambient_volume,

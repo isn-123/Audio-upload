@@ -207,7 +207,10 @@ def balance_wav_chunks_rms(wav_paths: list[str], is_title_flags: list[bool] = No
     else:
         median_db = sorted_dbs[mid]
     for idx, db in measured:
-        delta = max(-max_shift_db, min(max_shift_db, median_db - db))
+        diff = median_db - db
+        if abs(diff) < 1.2:
+            continue
+        delta = max(-max_shift_db, min(max_shift_db, diff))
         _apply_gain_to_wav_inplace(wav_paths[idx], delta)
     return median_db
 
@@ -305,11 +308,11 @@ def condition_chunk_wav(
 
     base_filters = [f"aresample={sample_rate}"]
     if trim_silence:
-        # Gently trim only true dead silence (-60dB) so natural breath tails & vocal decay stay intact
+        # Trim only true digital silence (-68dB) so natural breath tails & vocal warmth stay intact
         trim_filter = (
-            "silenceremove=start_periods=1:start_duration=0.04:start_threshold=-60dB,"
+            "silenceremove=start_periods=1:start_duration=0.06:start_threshold=-68dB,"
             "areverse,"
-            "silenceremove=start_periods=1:start_duration=0.04:start_threshold=-60dB,"
+            "silenceremove=start_periods=1:start_duration=0.06:start_threshold=-68dB,"
             "areverse"
         )
         filters = base_filters + [trim_filter]
@@ -389,12 +392,10 @@ def condition_chunk_wav(
     return dur
 
 
-def _measure_loudnorm_stats(input_path: str, target_i: float, target_tp: float, target_lra: float, pre_chain: str):
+def _measure_loudnorm_stats(input_path: str, target_i: float, target_tp: float, target_lra: float, pre_chain: str = ""):
     """Runs FFmpeg loudnorm Pass 1 analysis and extracts JSON loudness metrics."""
-    filter_expr = (
-        f"{pre_chain},"
-        f"loudnorm=I={target_i:.1f}:TP={target_tp:.1f}:LRA={target_lra:.1f}:print_format=json"
-    )
+    ln_expr = f"loudnorm=I={target_i:.1f}:TP={target_tp:.1f}:LRA={target_lra:.1f}:print_format=json"
+    filter_expr = f"{pre_chain},{ln_expr}" if pre_chain else ln_expr
     cmd = [
         "ffmpeg",
         "-y",
@@ -423,37 +424,31 @@ def _measure_loudnorm_stats(input_path: str, target_i: float, target_tp: float, 
 def master_voice_wav(
     input_wav_path: str,
     output_wav_path: str,
-    target_lufs: float = -16.0,
+    target_lufs: float = -18.0,
     target_tp: float = -1.5,
-    target_lra: float = 11.0,
+    target_lra: float = 14.0,
     sample_rate: int = 48000,
 ) -> bool:
     """
-    Applies broadcast-grade audiobook mastering:
-    1. Sub-bass rumble filter (highpass=f=75)
-    2. Gentle dynamic vocal compressor (keeps whispers audible, tames shouts)
-    3. Two-pass linear EBU R128 loudness normalization (-16 LUFS, -1.5 dBTP)
+    Applies transparent two-pass linear EBU R128 loudness normalization (-18 LUFS,
+    LRA 14) without highpass thinning or dynamic compression, preserving Fish Audio's
+    natural chest warmth, breath decay, and expressive vocal dynamics.
     """
-    pre_chain = (
-        "highpass=f=75,"
-        "acompressor=threshold=-20dB:ratio=2.2:attack=15:release=180:makeup=1.5dB"
-    )
+    pre_chain = ""
     stats = _measure_loudnorm_stats(input_wav_path, target_lufs, target_tp, target_lra, pre_chain)
 
     if stats and all(k in stats for k in ("input_i", "input_tp", "input_lra", "input_thresh", "target_offset")):
-        # Note: if input is pure silence (-inf), fall back to single-pass
         if str(stats["input_i"]).lower() != "-inf":
-            loudnorm_filter = (
+            full_filter = (
                 f"loudnorm=I={target_lufs:.1f}:TP={target_tp:.1f}:LRA={target_lra:.1f}:"
                 f"measured_I={stats['input_i']}:measured_TP={stats['input_tp']}:"
                 f"measured_LRA={stats['input_lra']}:measured_thresh={stats['input_thresh']}:"
                 f"offset={stats['target_offset']}:linear=true:print_format=summary"
             )
-            full_filter = f"{pre_chain},{loudnorm_filter}"
         else:
-            full_filter = f"{pre_chain},loudnorm=I={target_lufs:.1f}:TP={target_tp:.1f}:LRA={target_lra:.1f}"
+            full_filter = f"loudnorm=I={target_lufs:.1f}:TP={target_tp:.1f}:LRA={target_lra:.1f}"
     else:
-        full_filter = f"{pre_chain},loudnorm=I={target_lufs:.1f}:TP={target_tp:.1f}:LRA={target_lra:.1f}"
+        full_filter = f"loudnorm=I={target_lufs:.1f}:TP={target_tp:.1f}:LRA={target_lra:.1f}"
 
     cmd = [
         "ffmpeg",
@@ -529,46 +524,40 @@ def assemble_and_master_chapter(
     bitrate: int = 64,
     opus_application: str = "audio",
     master_audio: bool = True,
-    target_lufs: float = -16.0,
+    target_lufs: float = -18.0,
     target_tp: float = -1.5,
-    target_lra: float = 11.0,
+    target_lra: float = 14.0,
     sample_rate: int = 48000,
-    title_pause_sec: float = 0.65,
-    paragraph_pause_sec: float = 0.14,
-    scene_pause_sec: float = 0.90,
-    chunk_crossfade_ms: float = 28.0,
+    title_pause_sec: float = 0.55,
+    paragraph_pause_sec: float = 0.0,
+    scene_pause_sec: float = 0.85,
+    chunk_crossfade_ms: float = 24.0,
     normalize_chunk_rms: bool = True,
     ambient_audio: str = "none",
     ambient_volume: float = 0.0,
     metadata: dict = None,
 ) -> list:
     """
-    Conditions all chunk audio files, balances inter-chunk speech RMS so consecutive
-    generations share consistent vocal energy, joins narrative chunks with smooth
-    equal-power crossfades & natural room-tone breath transitions (eliminating stop/start
-    dead-air artifacts), masters loudness/dynamics, and performs one clean final encode.
-
-    `chunk_items`: list of dicts with keys:
-        - `path`: raw audio file path
-        - `is_title`: bool
-        - `scene_break_after`: bool
-    Returns list of `(chunk_start_sec, chunk_end_sec)` matching `chunk_items` exactly.
+    Conditions all chunk audio files cleanly, balances only significant chunk-to-chunk
+    RMS offsets without altering intra-chunk dynamics, joins narrative chunks seamlessly
+    with smooth equal-power cosine crossfades and pure digital silence (no artificial
+    synthetic static noise), applies transparent EBU R128 normalization, and encodes once.
     """
     conditioned_dir = os.path.join(cache_dir, "conditioned")
     os.makedirs(conditioned_dir, exist_ok=True)
 
-    # Create subtle room-tone transition clips instead of harsh 0.000 dead-air cuts
+    # Use clean digital silence clips rather than synthetic noise (avoids audible static floor shifts)
     sil_title = os.path.join(conditioned_dir, "sil_title.wav")
     sil_para = os.path.join(conditioned_dir, "sil_para.wav")
     sil_scene = os.path.join(conditioned_dir, "sil_scene.wav")
-    gap_fn = create_comfort_noise_wav if master_audio else create_silence_wav
+    gap_fn = create_silence_wav
     dur_sil_title = gap_fn(sil_title, title_pause_sec, sample_rate=sample_rate) if title_pause_sec > 0.01 else 0.0
     dur_sil_para = gap_fn(sil_para, paragraph_pause_sec, sample_rate=sample_rate) if paragraph_pause_sec > 0.01 else 0.0
     dur_sil_scene = gap_fn(sil_scene, scene_pause_sec, sample_rate=sample_rate) if scene_pause_sec > 0.01 else 0.0
 
     cond_paths = []
     is_title_flags = []
-    edge_fade = 4.0 if (master_audio and chunk_crossfade_ms > 0) else (8.0 if master_audio else 0.0)
+    edge_fade = 3.0 if (master_audio and chunk_crossfade_ms > 0) else (6.0 if master_audio else 0.0)
     for idx, item in enumerate(chunk_items):
         raw_p = item["path"]
         cond_p = os.path.join(conditioned_dir, f"cond_{idx:03d}.wav")
