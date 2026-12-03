@@ -69,10 +69,10 @@ Configure these in **Settings → Secrets and variables → Actions** before run
 - `audio_mastering.py` — Chunk validation, leading-only `-72dB` dead-air conditioning (`trim_trailing=False` to preserve trailing breath tails), `0.38s` `paragraph_pause_sec` for multi-chunk boundaries, inter-chunk RMS balancing (`max_shift=4.5dB`, deadband `1.2dB`), smooth cosine crossfades with zero static noise, transparent 2-pass `-18 LUFS` linear normalization, Whisper alignment
 - `audio_utils.py` — Duration probing, lossless audio stitching, SRT/LRC generation, chapter & WebP/JPEG cover embedding
 - `ambient_mixer.py` — Optional EQ-shaped rain/thunder ambient mixer (`normalize=0`)
-- `generate_and_upload.py` — Chapter-by-chapter batch orchestrator (`chapter_by_chapter: true`, `chapters_per_batch=1` default) & release dispatcher (`hf`, `telegram`, `none`)
+- `generate_and_upload.py` — Chapter-by-chapter batch orchestrator (`chapter_by_chapter: true`, `chapters_per_batch=1` default, concurrent multi-chapter synthesis with locked index updates) & release dispatcher (`hf`, `telegram`, `none`)
 - `stitch_and_upload.py` — Multi-runner audio part stitcher
 - `extract_novel_chapters.py`, `novel_info_manager.py`, `matrix_scheduler.py` — GDrive (hierarchical `Audio/|Chapters/|Metadata/` + flat folders, with exponential-backoff retries on transient TLS/network timeouts) and local ZIP chapter/font/asset ingestion & `state.json` scheduler
-- `reconstruct_audiobooks.py` — Resumable existing-audiobook reconstructor with default `--split-chapters` chapter-by-chapter extraction (boundary-snapped to Whisper chapter pauses, batched HF commits via `upload_bundles_batch_to_hf`), silence/corruption detector, Whisper-to-text alignment auditor, and HF bundle uploader
+- `reconstruct_audiobooks.py` — Resumable existing-audiobook reconstructor with default `--split-chapters` chapter-by-chapter extraction (`--from-audit` to reuse saved `chapter_timeline` & `excluded_spans` without re-running Whisper, Whisper `temperature=0.0, language="en"` speedup, boundary-snapped to Whisper chapter pauses, batched HF commits via `upload_bundles_batch_to_hf`), silence/corruption detector, and alignment auditor
 - `optimize_hf_images.py` — Idempotent one-time Hugging Face image WebP optimizer preserving references & verifying replacements
 - `trigger_novels_stream_sync.py` — NovelsStream `/api/ext/sync` trigger & job-status poller (uses `NOVELS_STREAM_API_KEY` env secret)
 - `hf_uploader.py`, `telegram_uploader.py`, `telegram_tracker.py`, `telegram_bot.py` — Delivery & monitoring integrations

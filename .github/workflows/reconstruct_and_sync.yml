@@ -152,6 +152,9 @@ jobs:
           if [ "${{ github.event.inputs.split_chapters }}" = "false" ]; then
             CMD="$CMD --merged"
           fi
+          if [ "${{ matrix.slice.novel }}" = "Lord of the Mysteries" ] && [ -f "audits/lotm_precomputed.json" ]; then
+            CMD="$CMD --from-audit audits/lotm_precomputed.json"
+          fi
           eval $CMD
           ls -lh artifacts_out/
 
@@ -168,11 +171,14 @@ jobs:
           if [ "${{ matrix.slice.novel }}" = "Lord of the Mysteries" ] && [ -n "${{ github.event.inputs.chapters_zip_url }}" ]; then
             CMD="$CMD --chapters-zip \"${{ github.event.inputs.chapters_zip_url }}\""
           fi
-          if [ "${{ github.event.inputs.audit_only }}" = "true" ]; then
+          if [ "${{ matrix.event.inputs.audit_only }}" = "true" ]; then
             CMD="$CMD --audit-only --no-upload"
           fi
           if [ "${{ github.event.inputs.split_chapters }}" = "false" ]; then
             CMD="$CMD --merged"
+          fi
+          if [ "${{ matrix.slice.novel }}" = "Lord of the Mysteries" ] && [ -f "audits/lotm_precomputed.json" ]; then
+            CMD="$CMD --from-audit audits/lotm_precomputed.json"
           fi
           eval $CMD
 

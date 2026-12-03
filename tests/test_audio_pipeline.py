@@ -1519,6 +1519,104 @@ class TestOptimizationReconstructionAndSync(unittest.TestCase):
             aud_recs = [r for r in recs if r["role"] == "chapter_audio"]
             self.assertEqual([r["chapters"] for r in aud_recs], [[1], [2], [3]])
 
+    def test_from_audit_reuses_timeline_and_skips_whisper(self):
+        import reconstruct_audiobooks as ra
+
+        ch1_txt = " ".join(f"klein crimson token{i}" for i in range(25))
+        fake_chapters = {
+            1: {"number": 1, "title": "Chapter 1: Crimson", "sentences_display": [ch1_txt], "tokens": ra._norm_tokens(ch1_txt), "opening_tokens": ra._norm_tokens(ch1_txt)[:12]},
+        }
+        fake_discovered = {
+            "audio_items": [{
+                "audio_item": {
+                    "id": "p8",
+                    "name": "008 - Lord of the Mysteries Chapter 1-1.mp3",
+                    "size": 0,
+                    "download": "https://dl.example/008.mp3",
+                }
+            }]
+        }
+        cached_audit = {
+            "novel": "Lord of the Mysteries",
+            "processed_parts": [{
+                "part": 8,
+                "aligned_range": "1",
+                "chapter_timeline": [{"chapter": 1, "start": 0.0, "end": 12.0}],
+                "excluded_spans": [],
+                "skipped_chapters": [],
+                "non_speech_gaps": [],
+                "needs_manual_review": False,
+                "review_reasons": [],
+            }],
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            audit_in = os.path.join(tmp, "pre_audit.json")
+            with open(audit_in, "w", encoding="utf-8") as f:
+                json.dump(cached_audit, f)
+
+            def _fake_dl(u, d, **kw):
+                with open(d, "wb") as df:
+                    df.write(b"\xff\xfb\x90\x00" * 32)
+
+            def _fake_enc(src, keeps, out_opus, **kw):
+                with open(out_opus, "wb") as of:
+                    of.write(b"OggS" * 128)
+                return True
+
+            def _fake_thumb(**kw):
+                with open(kw["output_path"], "wb") as tf:
+                    tf.write(b"RIFF\x00\x00\x00\x00WEBPVP8 ")
+                return True
+
+            with patch.dict(os.environ, {"HF_TOKEN": "hf_test_dummy"}), \
+                 patch.object(ra, "load_all_novel_chapters", return_value=(fake_chapters, fake_discovered)), \
+                 patch.object(ra, "ensure_novel_assets", return_value={}), \
+                 patch.object(ra, "ensure_novel_font", return_value=None), \
+                 patch.object(ra, "fetch_hf_db_records", return_value=[]), \
+                 patch.object(ra, "_stream_download_with_retry", side_effect=_fake_dl), \
+                 patch.object(ra, "get_audio_duration", return_value=12.0), \
+                 patch.object(ra, "transcribe_audio_cached") as mock_whisper, \
+                 patch.object(ra, "detect_audio_silences") as mock_sil, \
+                 patch.object(ra, "_reencode_keep_intervals_to_opus", side_effect=_fake_enc), \
+                 patch.object(ra, "generate_chapter_thumbnail", side_effect=_fake_thumb), \
+                 patch.object(ra, "embed_chapters_into_audio", return_value=True), \
+                 patch.object(ra, "embed_cover_in_audio", return_value=True), \
+                 patch.object(ra, "upload_bundle_to_hf", return_value={"all": [{"id": "rec_c1"}]}) as mock_up:
+                rep = ra.reconstruct_novel(
+                    novel_name="Lord of the Mysteries",
+                    parts_filter="8",
+                    upload_hf=True,
+                    defer_index=True,
+                    work_dir=tmp,
+                    split_chapters=True,
+                    from_audit=audit_in,
+                )
+            mock_whisper.assert_not_called()
+            mock_sil.assert_not_called()
+            mock_up.assert_called_once()
+            self.assertEqual(rep["processed_parts"][0]["part"], 8)
+
+    def test_generate_and_upload_defaults_to_chapter_by_chapter_even_with_part_num(self):
+        import generate_and_upload as gau
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ch_dir = os.path.join(tmp, "chapters")
+            os.makedirs(ch_dir)
+            for c in (1, 2, 3, 4):
+                with open(os.path.join(ch_dir, f"Chapter {c} - Test.txt"), "w", encoding="utf-8") as f:
+                    f.write("Hello world.")
+
+            seen_single = []
+            with patch.object(gau, "process_single_chapter", side_effect=lambda p, **kw: seen_single.append(os.path.basename(p)) or True) as mock_single, \
+                 patch.object(gau, "process_multi_chapter_compilation") as mock_multi, \
+                 patch.object(sys, "argv", ["generate_and_upload.py", "-i", ch_dir, "--upload-target", "none", "--part", "1", "--total-parts", "2"]):
+                gau.main()
+
+            mock_multi.assert_not_called()
+            self.assertEqual(mock_single.call_count, 2)
+            self.assertEqual(sorted(seen_single), ["Chapter 1 - Test.txt", "Chapter 2 - Test.txt"])
+
 
 if __name__ == "__main__":
     unittest.main()

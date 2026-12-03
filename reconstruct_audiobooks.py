@@ -914,6 +914,9 @@ def transcribe_audio_cached(audio_path: str, cache_json_path: str, model_size: s
                 segs, _ = model.transcribe(
                     arr,
                     beam_size=1,
+                    best_of=1,
+                    temperature=0.0,
+                    language="en",
                     vad_filter=True,
                     condition_on_previous_text=False,
                 )
@@ -927,6 +930,9 @@ def transcribe_audio_cached(audio_path: str, cache_json_path: str, model_size: s
                     segs, _ = model.transcribe(
                         arr,
                         beam_size=1,
+                        best_of=1,
+                        temperature=0.0,
+                        language="en",
                         vad_filter=True,
                         condition_on_previous_text=False,
                     )
@@ -1206,6 +1212,42 @@ def _stream_download_with_retry(url: str, dest_path: str, expected_size: int = N
             delay *= 2
 
 
+def _load_cached_part_audits(from_audit) -> dict[int, dict]:
+    """
+    Loads precomputed `processed_parts` timelines (`chapter_timeline`, `excluded_spans`)
+    from an audit JSON file, list of files, or directory so Whisper does not need to
+    re-transcribe parts whose alignment was already verified.
+    """
+    if not from_audit:
+        return {}
+    paths = [from_audit] if isinstance(from_audit, str) else list(from_audit)
+    json_files = []
+    for p in paths:
+        if not p or not os.path.exists(p):
+            continue
+        if os.path.isdir(p):
+            for root, _, files in os.walk(p):
+                for fn in sorted(files):
+                    if fn.endswith(".json") and "audit" in fn.lower():
+                        json_files.append(os.path.join(root, fn))
+        else:
+            json_files.append(p)
+
+    cached = {}
+    for jf in json_files:
+        try:
+            with open(jf, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            for pp in data.get("processed_parts", []):
+                pnum = pp.get("part")
+                tl = pp.get("chapter_timeline") or []
+                if pnum is not None and tl:
+                    cached[int(pnum)] = pp
+        except Exception as e:
+            print(f"[!] Warning reading cached audit '{jf}': {e}", flush=True)
+    return cached
+
+
 def reconstruct_novel(
     novel_name: str,
     repo_id: str = "ausable14/DB",
@@ -1221,6 +1263,7 @@ def reconstruct_novel(
     records_out_path: str = None,
     audit_out_path: str = None,
     split_chapters: bool = True,
+    from_audit: str = None,
 ) -> dict:
     """
     End-to-end reconstruction & alignment verification for `novel_name`.
@@ -1317,6 +1360,9 @@ def reconstruct_novel(
         generate_markdown_audit_report(audit_report, os.path.splitext(audit_json_path)[0] + ".md")
 
     collected_hf_records = []
+    precomputed_audits = _load_cached_part_audits(from_audit)
+    if precomputed_audits:
+        print(f"[⚡] Loaded cached alignments for {len(precomputed_audits)} part(s): {sorted(precomputed_audits.keys())}", flush=True)
 
     for entry in sorted_items:
         a_it = entry["audio_item"]
@@ -1342,28 +1388,52 @@ def reconstruct_novel(
         _stream_download_with_retry(dl_url, local_mp3, expected_size=a_it.get("size"))
 
         dur = get_audio_duration(local_mp3) or 0.0
-        silences = detect_audio_silences(local_mp3, noise_db=-40.0, min_duration_sec=4.5)
-        whisper_cache = os.path.join(part_dir, f"{os.path.splitext(raw_name)[0]}.whisper.json")
-        w_segs = transcribe_audio_cached(local_mp3, whisper_cache, model_size=whisper_model)
-        w_silences, non_speech_gaps = detect_whisper_silence_gaps(
-            local_mp3,
-            w_segs,
-            total_duration=dur,
-            min_gap_sec=silence_threshold_sec,
-        )
-        all_silences = list(silences) + list(w_silences)
+        cached_pp = precomputed_audits.get(part_num) if (not audit_only) else None
+        if cached_pp and cached_pp.get("chapter_timeline"):
+            print(f"  [⚡] Reusing verified audit for Part {part_num:03d} ({len(cached_pp['chapter_timeline'])} chapters) — skipping Whisper!", flush=True)
+            w_segs = []
+            runs = []
+            for tl_item in cached_pp["chapter_timeline"]:
+                ch_n = int(tl_item["chapter"])
+                runs.append({
+                    "chapter": ch_n,
+                    "title": chapters[ch_n]["title"] if ch_n in chapters else f"Chapter {ch_n}",
+                    "start": float(tl_item["start"]),
+                    "end": float(tl_item["end"]),
+                    "confidence": tl_item.get("confidence", 0.9),
+                })
+            non_speech_gaps = list(cached_pp.get("non_speech_gaps") or [])
+            audit = {
+                "chapter_runs": runs,
+                "excluded_spans": list(cached_pp.get("excluded_spans") or []),
+                "skipped_chapters": list(cached_pp.get("skipped_chapters") or []),
+                "anomalies": [],
+                "needs_manual_review": bool(cached_pp.get("needs_manual_review", False)),
+                "review_reasons": list(cached_pp.get("review_reasons") or []),
+            }
+        else:
+            silences = detect_audio_silences(local_mp3, noise_db=-40.0, min_duration_sec=4.5)
+            whisper_cache = os.path.join(part_dir, f"{os.path.splitext(raw_name)[0]}.whisper.json")
+            w_segs = transcribe_audio_cached(local_mp3, whisper_cache, model_size=whisper_model)
+            w_silences, non_speech_gaps = detect_whisper_silence_gaps(
+                local_mp3,
+                w_segs,
+                total_duration=dur,
+                min_gap_sec=silence_threshold_sec,
+            )
+            all_silences = list(silences) + list(w_silences)
 
-        hint = (nom_start, nom_end) if (nom_start and nom_end) else None
-        audit = align_and_audit_segments(
-            whisper_segments=w_segs,
-            chapters=chapters,
-            ngram_index=ngram_index,
-            silences=all_silences,
-            hint_range=hint,
-            total_duration=dur,
-            silence_trim_threshold_sec=silence_threshold_sec,
-            non_speech_gaps=non_speech_gaps,
-        )
+            hint = (nom_start, nom_end) if (nom_start and nom_end) else None
+            audit = align_and_audit_segments(
+                whisper_segments=w_segs,
+                chapters=chapters,
+                ngram_index=ngram_index,
+                silences=all_silences,
+                hint_range=hint,
+                total_duration=dur,
+                silence_trim_threshold_sec=silence_threshold_sec,
+                non_speech_gaps=non_speech_gaps,
+            )
 
         # Determine true aligned chapter bounds
         runs = audit["chapter_runs"]
@@ -1672,6 +1742,7 @@ if __name__ == "__main__":
     parser.add_argument("--merge-records-dir", help="Merge all deferred records_*.json inside directory to HF")
     parser.add_argument("--split-chapters", action="store_true", dest="split_chapters", default=True, help="Split aligned audiobooks into individual chapter-by-chapter releases (default)")
     parser.add_argument("--merged", action="store_false", dest="split_chapters", help="Upload a single multi-chapter compilation per part instead of splitting per chapter")
+    parser.add_argument("--from-audit", action="append", help="Precomputed audit JSON file(s) or directory to reuse chapter_timeline & excluded_spans without re-running Whisper")
     args = parser.parse_args()
 
     if args.merge_records_dir:
@@ -1717,5 +1788,6 @@ if __name__ == "__main__":
         records_out_path=args.records_out,
         audit_out_path=args.audit_out,
         split_chapters=args.split_chapters,
+        from_audit=args.from_audit,
     )
     print(json.dumps(report, indent=2, ensure_ascii=False))

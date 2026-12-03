@@ -274,6 +274,7 @@ def main():
                         f"]\n",
                         f"if {json.dumps(args.parts.strip())}: reconstruct_cmd.extend(['--parts', {json.dumps(args.parts.strip())}])\n",
                         f"if {json.dumps(args.chapters_zip.strip())}: reconstruct_cmd.extend(['--chapters-zip', {json.dumps(args.chapters_zip.strip())}])\n",
+                        f"if os.path.exists({json.dumps(engine_dir + '/audits/lotm_precomputed.json')}) and 'mysteries' in {json.dumps(novel_name.lower())}: reconstruct_cmd.extend(['--from-audit', {json.dumps(engine_dir + '/audits/lotm_precomputed.json')}])\n",
                         "if " + ("True" if args.defer_index else "False") + ": reconstruct_cmd.append('--defer-index')\n",
                         "if " + ("True" if args.audit_only else "False") + ": reconstruct_cmd.extend(['--audit-only', '--no-upload'])\n",
                         "print('[▶] Running:', ' '.join(reconstruct_cmd))\n",

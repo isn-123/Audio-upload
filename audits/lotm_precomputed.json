@@ -1,0 +1,742 @@
+{
+  "novel": "Lord of the Mysteries",
+  "processed_parts": [
+    {
+      "part": 1,
+      "source_file": "001 - Lord of the Mysteries Chapter 1-23 - Immersive audiobook experience.mp3",
+      "nominal_range": "1-23",
+      "aligned_range": "1-23",
+      "source_duration_sec": 20685.71,
+      "chapters_detected": 23,
+      "chapter_timeline": [
+        {
+          "chapter": 1,
+          "start": 0.0,
+          "end": 774.88
+        },
+        {
+          "chapter": 2,
+          "start": 774.88,
+          "end": 1713.39
+        },
+        {
+          "chapter": 3,
+          "start": 1713.39,
+          "end": 2600.5
+        },
+        {
+          "chapter": 4,
+          "start": 2600.5,
+          "end": 3683.5
+        },
+        {
+          "chapter": 5,
+          "start": 3683.5,
+          "end": 4709.48
+        },
+        {
+          "chapter": 6,
+          "start": 4709.48,
+          "end": 5639.54
+        },
+        {
+          "chapter": 7,
+          "start": 5639.54,
+          "end": 6543.32
+        },
+        {
+          "chapter": 8,
+          "start": 6543.32,
+          "end": 7655.2
+        },
+        {
+          "chapter": 9,
+          "start": 7655.2,
+          "end": 8615.54
+        },
+        {
+          "chapter": 10,
+          "start": 8615.54,
+          "end": 9422.46
+        },
+        {
+          "chapter": 11,
+          "start": 9422.46,
+          "end": 10232.52
+        },
+        {
+          "chapter": 12,
+          "start": 10232.52,
+          "end": 10998.45
+        },
+        {
+          "chapter": 13,
+          "start": 10998.45,
+          "end": 11761.35
+        },
+        {
+          "chapter": 14,
+          "start": 11761.35,
+          "end": 12773.08
+        },
+        {
+          "chapter": 15,
+          "start": 12773.08,
+          "end": 13526.52
+        },
+        {
+          "chapter": 16,
+          "start": 13526.52,
+          "end": 14777.5
+        },
+        {
+          "chapter": 17,
+          "start": 14777.5,
+          "end": 15645.44
+        },
+        {
+          "chapter": 18,
+          "start": 15645.44,
+          "end": 16537.42
+        },
+        {
+          "chapter": 19,
+          "start": 16537.42,
+          "end": 17477.75
+        },
+        {
+          "chapter": 20,
+          "start": 17477.75,
+          "end": 18605.84
+        },
+        {
+          "chapter": 21,
+          "start": 18605.84,
+          "end": 19442.64
+        },
+        {
+          "chapter": 22,
+          "start": 19442.64,
+          "end": 20185.6
+        },
+        {
+          "chapter": 23,
+          "start": 20185.6,
+          "end": 20685.706
+        }
+      ],
+      "skipped_chapters": [],
+      "excluded_spans": [
+        {
+          "start": 42.246,
+          "end": 48.158,
+          "reason": "confirmed_dead_silence",
+          "original_silence_sec": 7.113
+        },
+        {
+          "start": 57.667,
+          "end": 65.322,
+          "reason": "confirmed_dead_silence",
+          "original_silence_sec": 8.855
+        }
+      ],
+      "non_speech_gaps": [],
+      "needs_manual_review": false,
+      "review_reasons": [],
+      "chapters_split": true,
+      "chapter_files_generated": 23
+    },
+    {
+      "part": 8,
+      "source_file": "008 - Lord of the Mysteries chapter 304-347 - Immersive audiobook experience.mp3",
+      "nominal_range": "304-347",
+      "aligned_range": "303-347",
+      "source_duration_sec": 38413.28,
+      "chapters_detected": 45,
+      "chapter_timeline": [
+        {
+          "chapter": 303,
+          "start": 0.0,
+          "end": 624.12
+        },
+        {
+          "chapter": 304,
+          "start": 624.12,
+          "end": 1451.44
+        },
+        {
+          "chapter": 305,
+          "start": 1451.44,
+          "end": 2294.5
+        },
+        {
+          "chapter": 306,
+          "start": 2294.5,
+          "end": 3072.44
+        },
+        {
+          "chapter": 307,
+          "start": 3072.44,
+          "end": 3915.7
+        },
+        {
+          "chapter": 308,
+          "start": 3915.7,
+          "end": 4721.15
+        },
+        {
+          "chapter": 309,
+          "start": 4721.15,
+          "end": 5543.18
+        },
+        {
+          "chapter": 310,
+          "start": 5543.18,
+          "end": 6284.71
+        },
+        {
+          "chapter": 311,
+          "start": 6284.71,
+          "end": 7081.2
+        },
+        {
+          "chapter": 312,
+          "start": 7081.2,
+          "end": 7895.05
+        },
+        {
+          "chapter": 313,
+          "start": 7895.05,
+          "end": 8718.54
+        },
+        {
+          "chapter": 314,
+          "start": 8718.54,
+          "end": 9531.54
+        },
+        {
+          "chapter": 315,
+          "start": 9531.54,
+          "end": 10382.2
+        },
+        {
+          "chapter": 316,
+          "start": 10382.2,
+          "end": 11161.92
+        },
+        {
+          "chapter": 317,
+          "start": 11161.92,
+          "end": 11948.87
+        },
+        {
+          "chapter": 318,
+          "start": 11948.87,
+          "end": 12786.46
+        },
+        {
+          "chapter": 319,
+          "start": 12786.46,
+          "end": 13572.7
+        },
+        {
+          "chapter": 320,
+          "start": 13572.7,
+          "end": 14407.98
+        },
+        {
+          "chapter": 321,
+          "start": 14407.98,
+          "end": 15227.2
+        },
+        {
+          "chapter": 322,
+          "start": 15227.2,
+          "end": 16016.06
+        },
+        {
+          "chapter": 323,
+          "start": 16016.06,
+          "end": 16816.34
+        },
+        {
+          "chapter": 324,
+          "start": 16816.34,
+          "end": 17623.18
+        },
+        {
+          "chapter": 325,
+          "start": 17623.18,
+          "end": 20141.49
+        },
+        {
+          "chapter": 326,
+          "start": 20141.49,
+          "end": 20907.76
+        },
+        {
+          "chapter": 327,
+          "start": 20907.76,
+          "end": 21745.63
+        },
+        {
+          "chapter": 328,
+          "start": 21745.63,
+          "end": 22553.57
+        },
+        {
+          "chapter": 329,
+          "start": 22553.57,
+          "end": 23330.02
+        },
+        {
+          "chapter": 330,
+          "start": 23330.02,
+          "end": 24104.04
+        },
+        {
+          "chapter": 331,
+          "start": 24104.04,
+          "end": 24882.02
+        },
+        {
+          "chapter": 332,
+          "start": 24882.02,
+          "end": 25719.98
+        },
+        {
+          "chapter": 333,
+          "start": 25719.98,
+          "end": 26536.34
+        },
+        {
+          "chapter": 334,
+          "start": 26536.34,
+          "end": 27318.38
+        },
+        {
+          "chapter": 335,
+          "start": 27318.38,
+          "end": 28104.35
+        },
+        {
+          "chapter": 336,
+          "start": 28104.35,
+          "end": 28909.25
+        },
+        {
+          "chapter": 337,
+          "start": 28909.25,
+          "end": 29699.96
+        },
+        {
+          "chapter": 338,
+          "start": 29699.96,
+          "end": 30547.32
+        },
+        {
+          "chapter": 339,
+          "start": 30547.32,
+          "end": 31366.95
+        },
+        {
+          "chapter": 340,
+          "start": 31366.95,
+          "end": 32176.8
+        },
+        {
+          "chapter": 341,
+          "start": 32176.8,
+          "end": 32985.47
+        },
+        {
+          "chapter": 342,
+          "start": 32985.47,
+          "end": 33783.26
+        },
+        {
+          "chapter": 343,
+          "start": 33783.26,
+          "end": 34565.65
+        },
+        {
+          "chapter": 344,
+          "start": 34565.65,
+          "end": 35346.32
+        },
+        {
+          "chapter": 345,
+          "start": 35346.32,
+          "end": 36146.08
+        },
+        {
+          "chapter": 346,
+          "start": 36146.08,
+          "end": 36929.98
+        },
+        {
+          "chapter": 347,
+          "start": 36929.98,
+          "end": 38413.282
+        }
+      ],
+      "skipped_chapters": [],
+      "excluded_spans": [
+        {
+          "start": 18324.48,
+          "end": 20055.35,
+          "reason": "confirmed_dead_silence",
+          "original_silence_sec": 1732.07
+        },
+        {
+          "start": 37104.41,
+          "end": 38412.682,
+          "reason": "confirmed_dead_silence",
+          "original_silence_sec": 1309.472
+        }
+      ],
+      "non_speech_gaps": [],
+      "needs_manual_review": false,
+      "review_reasons": []
+    },
+    {
+      "part": 16,
+      "source_file": "016 - Lord of the Mysteries chapter 687-695 - Immersive audiobook experience.mp3",
+      "nominal_range": "687-695",
+      "aligned_range": "687-695",
+      "source_duration_sec": 8786.92,
+      "chapters_detected": 9,
+      "chapter_timeline": [
+        {
+          "chapter": 687,
+          "start": 0.0,
+          "end": 918.59
+        },
+        {
+          "chapter": 688,
+          "start": 918.59,
+          "end": 1724.34
+        },
+        {
+          "chapter": 689,
+          "start": 1724.34,
+          "end": 2504.4
+        },
+        {
+          "chapter": 690,
+          "start": 2504.4,
+          "end": 3304.94
+        },
+        {
+          "chapter": 691,
+          "start": 3304.94,
+          "end": 4084.84
+        },
+        {
+          "chapter": 692,
+          "start": 4084.84,
+          "end": 4829.16
+        },
+        {
+          "chapter": 693,
+          "start": 4829.16,
+          "end": 5602.32
+        },
+        {
+          "chapter": 694,
+          "start": 5602.32,
+          "end": 6432.58
+        },
+        {
+          "chapter": 695,
+          "start": 6432.58,
+          "end": 8786.918
+        }
+      ],
+      "skipped_chapters": [],
+      "excluded_spans": [
+        {
+          "start": 0.6,
+          "end": 7.16,
+          "reason": "confirmed_dead_silence",
+          "original_silence_sec": 7.76
+        },
+        {
+          "start": 6934.42,
+          "end": 8786.318,
+          "reason": "confirmed_dead_silence",
+          "original_silence_sec": 1853.098
+        }
+      ],
+      "non_speech_gaps": [],
+      "needs_manual_review": true,
+      "review_reasons": [
+        "Uncertain speech alignment at 7.8s-29.6s (max_score=0.29)"
+      ]
+    },
+    {
+      "part": 17,
+      "source_file": "017 - Lord of the Mysteries chapter 696-742 - Immersive audiobook experience.mp3",
+      "nominal_range": "696-742",
+      "aligned_range": "695-742",
+      "source_duration_sec": 42895.27,
+      "chapters_detected": 48,
+      "chapter_timeline": [
+        {
+          "chapter": 695,
+          "start": 0.0,
+          "end": 366.35
+        },
+        {
+          "chapter": 696,
+          "start": 366.35,
+          "end": 1204.8
+        },
+        {
+          "chapter": 697,
+          "start": 1204.8,
+          "end": 2010.58
+        },
+        {
+          "chapter": 698,
+          "start": 2010.58,
+          "end": 2833.08
+        },
+        {
+          "chapter": 699,
+          "start": 2833.08,
+          "end": 3558.18
+        },
+        {
+          "chapter": 700,
+          "start": 3558.18,
+          "end": 4381.53
+        },
+        {
+          "chapter": 701,
+          "start": 4381.53,
+          "end": 5207.84
+        },
+        {
+          "chapter": 702,
+          "start": 5207.84,
+          "end": 6008.4
+        },
+        {
+          "chapter": 703,
+          "start": 6008.4,
+          "end": 6787.15
+        },
+        {
+          "chapter": 704,
+          "start": 6787.15,
+          "end": 7545.52
+        },
+        {
+          "chapter": 705,
+          "start": 7545.52,
+          "end": 8304.8
+        },
+        {
+          "chapter": 706,
+          "start": 8304.8,
+          "end": 9074.16
+        },
+        {
+          "chapter": 707,
+          "start": 9074.16,
+          "end": 9859.18
+        },
+        {
+          "chapter": 708,
+          "start": 9859.18,
+          "end": 10663.76
+        },
+        {
+          "chapter": 709,
+          "start": 10663.76,
+          "end": 11421.76
+        },
+        {
+          "chapter": 710,
+          "start": 11421.76,
+          "end": 12083.23
+        },
+        {
+          "chapter": 711,
+          "start": 12083.23,
+          "end": 12942.67
+        },
+        {
+          "chapter": 712,
+          "start": 12942.67,
+          "end": 13728.65
+        },
+        {
+          "chapter": 713,
+          "start": 13728.65,
+          "end": 14535.31
+        },
+        {
+          "chapter": 714,
+          "start": 14535.31,
+          "end": 15318.01
+        },
+        {
+          "chapter": 715,
+          "start": 15318.01,
+          "end": 16118.29
+        },
+        {
+          "chapter": 716,
+          "start": 16118.29,
+          "end": 16903.91
+        },
+        {
+          "chapter": 717,
+          "start": 16903.91,
+          "end": 17775.51
+        },
+        {
+          "chapter": 718,
+          "start": 17775.51,
+          "end": 18588.47
+        },
+        {
+          "chapter": 719,
+          "start": 18588.47,
+          "end": 19376.12
+        },
+        {
+          "chapter": 720,
+          "start": 19376.12,
+          "end": 20191.55
+        },
+        {
+          "chapter": 721,
+          "start": 20191.55,
+          "end": 21034.96
+        },
+        {
+          "chapter": 722,
+          "start": 21034.96,
+          "end": 21870.34
+        },
+        {
+          "chapter": 723,
+          "start": 21870.34,
+          "end": 22665.5
+        },
+        {
+          "chapter": 724,
+          "start": 22665.5,
+          "end": 23500.34
+        },
+        {
+          "chapter": 725,
+          "start": 23500.34,
+          "end": 24126.62
+        },
+        {
+          "chapter": 726,
+          "start": 24126.62,
+          "end": 24936.54
+        },
+        {
+          "chapter": 727,
+          "start": 24936.54,
+          "end": 25729.12
+        },
+        {
+          "chapter": 728,
+          "start": 25729.12,
+          "end": 26555.54
+        },
+        {
+          "chapter": 729,
+          "start": 26555.54,
+          "end": 27363.47
+        },
+        {
+          "chapter": 730,
+          "start": 27363.47,
+          "end": 28120.7
+        },
+        {
+          "chapter": 731,
+          "start": 28120.7,
+          "end": 28898.38
+        },
+        {
+          "chapter": 732,
+          "start": 28898.38,
+          "end": 29683.53
+        },
+        {
+          "chapter": 733,
+          "start": 29683.53,
+          "end": 30474.8
+        },
+        {
+          "chapter": 734,
+          "start": 30474.8,
+          "end": 31248.96
+        },
+        {
+          "chapter": 735,
+          "start": 31248.96,
+          "end": 32050.08
+        },
+        {
+          "chapter": 736,
+          "start": 32050.08,
+          "end": 32881.38
+        },
+        {
+          "chapter": 737,
+          "start": 32881.38,
+          "end": 33656.16
+        },
+        {
+          "chapter": 738,
+          "start": 33656.16,
+          "end": 34364.92
+        },
+        {
+          "chapter": 739,
+          "start": 34364.92,
+          "end": 35203.24
+        },
+        {
+          "chapter": 740,
+          "start": 35203.24,
+          "end": 35972.72
+        },
+        {
+          "chapter": 741,
+          "start": 35972.72,
+          "end": 36810.88
+        },
+        {
+          "chapter": 742,
+          "start": 36810.88,
+          "end": 42895.267
+        }
+      ],
+      "skipped_chapters": [],
+      "excluded_spans": [
+        {
+          "start": 36917.26,
+          "end": 42894.667,
+          "reason": "confirmed_dead_silence",
+          "original_silence_sec": 5978.607
+        }
+      ],
+      "non_speech_gaps": [],
+      "needs_manual_review": true,
+      "review_reasons": [
+        "Uncertain speech alignment at 2.3s-33.5s (max_score=0.00)"
+      ]
+    }
+  ]
+}

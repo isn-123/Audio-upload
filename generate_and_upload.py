@@ -6,6 +6,7 @@ Supports single-chapter and multi-chapter compilations with parallel runner slic
 """
 
 import argparse
+import concurrent.futures
 import gc
 import html
 import json
@@ -15,7 +16,10 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import zipfile
+
+_UPLOAD_LOCK = threading.Lock()
 
 from bs4 import BeautifulSoup
 
@@ -506,69 +510,70 @@ def process_single_chapter(
             print(f"[✗] Audiobook synthesis failed for {input_file}", flush=True)
             return False
 
-    resolved_author = _resolve_novel_author(series_title, default="Author")
-    base = os.path.splitext(audio_path)[0]
-    cov_ext = str(load_config().get("cover_format", "webp")).lower().lstrip(".") or "webp"
-    cover_path = next((p for p in [f"{base}_cover.{cov_ext}", f"{base}_cover.webp", f"{base}_cover.jpg"] if os.path.exists(p)), None)
-    if not cover_path:
-        cover_path = os.path.abspath(f"{base}_cover.{cov_ext}")
-        generate_cover_image(
+    with _UPLOAD_LOCK:
+        resolved_author = _resolve_novel_author(series_title, default="Author")
+        base = os.path.splitext(audio_path)[0]
+        cov_ext = str(load_config().get("cover_format", "webp")).lower().lstrip(".") or "webp"
+        cover_path = next((p for p in [f"{base}_cover.{cov_ext}", f"{base}_cover.webp", f"{base}_cover.jpg"] if os.path.exists(p)), None)
+        if not cover_path:
+            cover_path = os.path.abspath(f"{base}_cover.{cov_ext}")
+            generate_cover_image(
+                series_title=series_title,
+                chapter_title=ch_title,
+                chapter_number=str(ch_num or 1),
+                author=resolved_author,
+                output_jpg_path=cover_path,
+                cache_dir=".",
+                input_dir="novel",
+            )
+
+        subtitles_path = f"{base}_subtitles.json" if os.path.exists(f"{base}_subtitles.json") else None
+        dur = get_audio_duration(audio_path) or 0.0
+        timeline_path = os.path.abspath(f"{base}_timeline.json")
+        clean_t = re.sub(r"^(?:Chapter|Episode|Ch|Ep)\s*\d+\s*[-_ :]+", "", ch_title, flags=re.I).strip()
+        chapters_timeline = [{
+            "number": ch_num,
+            "title": clean_t or ch_title,
+            "display_name": f"Chapter {ch_num}: {clean_t}" if clean_t else f"Chapter {ch_num}",
+            "start": 0.0,
+            "end": dur,
+        }]
+        with open(timeline_path, "w", encoding="utf-8") as tf:
+            json.dump(chapters_timeline, tf, indent=2, ensure_ascii=False)
+
+        notify_progress(2, "Embedding Chapters & Subtitles", 65, f"Chapter {ch_num} ({format_timestamp(dur)})", force=True)
+        prep = prepare_audio_metadata_and_companions(
+            audio_path=os.path.abspath(audio_path),
+            cover_path=os.path.abspath(cover_path) if cover_path else None,
+            subtitles_path=os.path.abspath(subtitles_path) if subtitles_path else None,
+            chapters_timeline=chapters_timeline,
             series_title=series_title,
-            chapter_title=ch_title,
-            chapter_number=str(ch_num or 1),
-            author=resolved_author,
-            output_jpg_path=cover_path,
-            cache_dir=".",
-            input_dir="novel",
+            chapter_range=str(ch_num),
         )
 
-    subtitles_path = f"{base}_subtitles.json" if os.path.exists(f"{base}_subtitles.json") else None
-    dur = get_audio_duration(audio_path) or 0.0
-    timeline_path = os.path.abspath(f"{base}_timeline.json")
-    clean_t = re.sub(r"^(?:Chapter|Episode|Ch|Ep)\s*\d+\s*[-_ :]+", "", ch_title, flags=re.I).strip()
-    chapters_timeline = [{
-        "number": ch_num,
-        "title": clean_t or ch_title,
-        "display_name": f"Chapter {ch_num}: {clean_t}" if clean_t else f"Chapter {ch_num}",
-        "start": 0.0,
-        "end": dur,
-    }]
-    with open(timeline_path, "w", encoding="utf-8") as tf:
-        json.dump(chapters_timeline, tf, indent=2, ensure_ascii=False)
+        notify_progress(3, f"Uploading to {upload_target.upper()}", 85, f"Chapter {ch_num} -> {upload_target.upper()}", force=True)
+        ok = dispatch_upload(
+            audio_path=os.path.abspath(audio_path),
+            title=f"{series_title} - {ch_title} | Audiobook",
+            cover_path=os.path.abspath(cover_path) if cover_path else None,
+            subtitles_path=os.path.abspath(subtitles_path) if subtitles_path else None,
+            srt_path=prep.get("srt"),
+            lrc_path=prep.get("lrc"),
+            timeline_path=timeline_path,
+            timestamps_block=f"00:00 {chapters_timeline[0]['display_name']}",
+            duration_str=format_timestamp(dur),
+            upload_target=upload_target,
+            series_title=series_title,
+            chapter_range=str(ch_num),
+            package_zip=package_zip,
+            runner_id=runner_id,
+            batch_label=batch_label,
+            author="" if resolved_author == "Author" else resolved_author,
+        )
 
-    notify_progress(2, "Embedding Chapters & Subtitles", 65, f"Chapter {ch_num} ({format_timestamp(dur)})", force=True)
-    prep = prepare_audio_metadata_and_companions(
-        audio_path=os.path.abspath(audio_path),
-        cover_path=os.path.abspath(cover_path) if cover_path else None,
-        subtitles_path=os.path.abspath(subtitles_path) if subtitles_path else None,
-        chapters_timeline=chapters_timeline,
-        series_title=series_title,
-        chapter_range=str(ch_num),
-    )
-
-    notify_progress(3, f"Uploading to {upload_target.upper()}", 85, f"Chapter {ch_num} -> {upload_target.upper()}", force=True)
-    ok = dispatch_upload(
-        audio_path=os.path.abspath(audio_path),
-        title=f"{series_title} - {ch_title} | Audiobook",
-        cover_path=os.path.abspath(cover_path) if cover_path else None,
-        subtitles_path=os.path.abspath(subtitles_path) if subtitles_path else None,
-        srt_path=prep.get("srt"),
-        lrc_path=prep.get("lrc"),
-        timeline_path=timeline_path,
-        timestamps_block=f"00:00 {chapters_timeline[0]['display_name']}",
-        duration_str=format_timestamp(dur),
-        upload_target=upload_target,
-        series_title=series_title,
-        chapter_range=str(ch_num),
-        package_zip=package_zip,
-        runner_id=runner_id,
-        batch_label=batch_label,
-        author="" if resolved_author == "Author" else resolved_author,
-    )
-
-    if ok and os.path.dirname(os.path.abspath(input_file)).endswith("chapters"):
-        _move_to_completed([input_file])
-    return ok
+        if ok and os.path.dirname(os.path.abspath(input_file)).endswith("chapters"):
+            _move_to_completed([input_file])
+        return ok
 
 
 def process_multi_chapter_compilation(
@@ -940,40 +945,64 @@ def main():
                 end_idx = min(start_idx + chunk_size, total_files)
                 files_to_process = files_to_process[start_idx:end_idx]
 
-        if part_num is not None and args.chapters_per_batch is None:
+        if part_num is not None and args.chapters_per_batch is None and not chapter_by_chapter:
             chapters_per_batch = len(files_to_process)
 
         batches = group_chapters_smartly(files_to_process, base_size=chapters_per_batch, exact=False)
         print(f"[i] Formed {len(batches)} audio batch(es): {[len(b) for b in batches]} chapters per batch -> {upload_target.upper()}", flush=True)
 
-        for b_idx, batch in enumerate(batches, start=1):
-            print(f"\n▶ Starting Audio Batch {b_idx}/{len(batches)} ({len(batch)} chapters)...", flush=True)
-            if len(batch) > 1:
-                process_multi_chapter_compilation(
-                    batch,
+        if chapters_per_batch == 1 and len(batches) > 1 and all(len(b) == 1 for b in batches):
+            chapter_workers = min(len(batches), max(1, min(4, threads // 2 or 1)))
+            print(f"[⚡] Processing {len(batches)} independent chapter(s) across {chapter_workers} parallel worker(s)...", flush=True)
+
+            def _run_one(item):
+                b_idx, ch_file = item
+                return process_single_chapter(
+                    ch_file,
                     threads=threads,
                     speed=speed,
                     upload_target=upload_target,
                     runner_id=runner_id,
-                    batch_label=batch_label,
-                    part_num=part_num,
-                    total_parts=total_parts,
+                    batch_label=batch_label or f"{b_idx}/{len(batches)}",
                     force_tts=args.force_tts,
                     package_zip=args.package_zip,
                     gen_flags=gen_flags,
                 )
-            else:
-                process_single_chapter(
-                    batch[0],
-                    threads=threads,
-                    speed=speed,
-                    upload_target=upload_target,
-                    runner_id=runner_id,
-                    batch_label=batch_label,
-                    force_tts=args.force_tts,
-                    package_zip=args.package_zip,
-                    gen_flags=gen_flags,
-                )
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=chapter_workers) as ch_pool:
+                futs = [ch_pool.submit(_run_one, (b_idx, b[0])) for b_idx, b in enumerate(batches, start=1)]
+                for fut in concurrent.futures.as_completed(futs):
+                    if not fut.result():
+                        print("[!] One chapter job reported failure.", flush=True)
+        else:
+            for b_idx, batch in enumerate(batches, start=1):
+                print(f"\n▶ Starting Audio Batch {b_idx}/{len(batches)} ({len(batch)} chapters)...", flush=True)
+                if len(batch) > 1:
+                    process_multi_chapter_compilation(
+                        batch,
+                        threads=threads,
+                        speed=speed,
+                        upload_target=upload_target,
+                        runner_id=runner_id,
+                        batch_label=batch_label,
+                        part_num=part_num,
+                        total_parts=total_parts,
+                        force_tts=args.force_tts,
+                        package_zip=args.package_zip,
+                        gen_flags=gen_flags,
+                    )
+                else:
+                    process_single_chapter(
+                        batch[0],
+                        threads=threads,
+                        speed=speed,
+                        upload_target=upload_target,
+                        runner_id=runner_id,
+                        batch_label=batch_label,
+                        force_tts=args.force_tts,
+                        package_zip=args.package_zip,
+                        gen_flags=gen_flags,
+                    )
     else:
         process_single_chapter(
             input_path,
