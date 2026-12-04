@@ -82,7 +82,18 @@ def trigger_and_wait_sync(
     if novel_ids:
         payload["novelIds"] = novel_ids
 
-    start_res = _api_request(f"{base}/api/ext/sync", api_key, method="POST", payload=payload, timeout=60)
+    # Wait briefly if a previous sync job lock (HTTP 409) is still winding down
+    start_res = None
+    for attempt in range(4):
+        try:
+            start_res = _api_request(f"{base}/api/ext/sync", api_key, method="POST", payload=payload, timeout=60)
+            break
+        except urllib.error.HTTPError as e:
+            if e.code == 409 and attempt < 3:
+                print(f"[!] Sync returned 409 Conflict (active job lock); retrying in 20s ({attempt + 1}/3)...", flush=True)
+                time.sleep(20)
+                continue
+            raise
     print(f"[✓] Sync accepted: {json.dumps(start_res)}", flush=True)
 
     job_id = start_res.get("jobId")
@@ -123,7 +134,21 @@ def trigger_and_wait_sync(
                 sync_payload = {"operations": ops, "async": False}
                 if novel_ids:
                     sync_payload["novelIds"] = novel_ids
-                return _api_request(f"{base}/api/ext/sync", api_key, method="POST", payload=sync_payload, timeout=95)
+                for fb_try in range(3):
+                    try:
+                        return _api_request(f"{base}/api/ext/sync", api_key, method="POST", payload=sync_payload, timeout=95)
+                    except urllib.error.HTTPError as e:
+                        if e.code == 409:
+                            late_res = _api_request(status_url, api_key, timeout=30)
+                            late_obj = late_res.get("job") if isinstance(late_res.get("job"), dict) else late_res
+                            late_st = str(late_obj.get("status") or late_res.get("status") or "").lower()
+                            if late_st in ("completed", "done", "success"):
+                                return late_res
+                            if fb_try < 2:
+                                print(f"[!] Sync fallback got 409 Conflict (job {job_id} status={late_st}); retrying in 15s...", flush=True)
+                                time.sleep(15)
+                                continue
+                        raise
             reason = "stalled without progress" if stalled else "Timed out"
             raise TimeoutError(f"{reason} waiting for sync job {job_id}: last={json.dumps(job_res)}")
         time.sleep(poll_interval_sec)

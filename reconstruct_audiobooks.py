@@ -1637,16 +1637,17 @@ def reconstruct_novel(
                 if prev_sp is None or int(prev_sp) != int(part_num):
                     part_stitch_targets.add(c)
 
+        if explicit_chapters is not None and part_known_chs is not None:
+            if not any(c in explicit_chapters for c in part_known_chs):
+                print(f"[→] Skipping part {part_num:03d} ({nom_start}-{nom_end}): outside requested chapter filter.", flush=True)
+                continue
+
         if not force_existing and not audit_only and part_known_chs:
             check_chs = [c for c in part_known_chs if (explicit_chapters is None or c in explicit_chapters)]
             needs_in_part = [c for c in check_chs if (c not in active_covered or c in part_stitch_targets)]
             if not needs_in_part:
                 print(f"[→] Skipping part {part_num:03d} ({nom_start}-{nom_end}): already covered validly on HF.", flush=True)
                 audit_report["skipped_existing_parts"].append({"part": part_num, "range": f"{nom_start}-{nom_end}"})
-                continue
-
-        if explicit_chapters is not None and part_known_chs is not None:
-            if not any(c in explicit_chapters for c in part_known_chs):
                 continue
 
         if part_known_chs:

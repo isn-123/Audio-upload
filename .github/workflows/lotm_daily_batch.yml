@@ -22,6 +22,11 @@ on:
         required: false
         type: boolean
         default: true
+      sync_only:
+        description: 'Skip HF audio upload and only trigger NovelsStream audiobook sync'
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: lotm-daily-batch
@@ -39,11 +44,13 @@ jobs:
           cache: 'pip'
 
       - name: Install FFmpeg, WebP & Core Dependencies (No Whisper)
+        if: ${{ github.event.inputs.sync_only != 'true' }}
         run: |
           sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core libwebp-dev
           pip install -r requirements.txt
 
       - name: Split & Upload Next Cached LOTM Batch (No Whisper)
+        if: ${{ github.event.inputs.sync_only != 'true' }}
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           GH_PAT: ${{ secrets.GH_PAT }}
@@ -87,13 +94,13 @@ jobs:
           EOF
 
       - name: Trigger NovelsStream Sync
-        if: ${{ steps.check.outputs.uploaded != '0' && github.event.inputs.trigger_sync != 'false' }}
+        if: ${{ (steps.check.outputs.uploaded != '0' || github.event.inputs.sync_only == 'true') && github.event.inputs.trigger_sync != 'false' }}
         env:
           NOVELS_STREAM_API_KEY: ${{ secrets.NOVELS_STREAM_API_KEY }}
         run: |
           python3 -u trigger_novels_stream_sync.py \
             --novels lord-of-the-mysteries \
-            --operations audiobook_metadata new_chapter_detect covers \
+            --operations audiobook_metadata audiobook_resources covers \
             --per-novel \
             --split-operations \
             --stall-timeout 120 \
@@ -105,3 +112,4 @@ jobs:
         with:
           name: lotm-daily-batch-audit
           path: artifacts_out/
+          if-no-files-found: ignore

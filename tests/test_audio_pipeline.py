@@ -2102,6 +2102,33 @@ class TestOptimizationReconstructionAndSync(unittest.TestCase):
             self.assertIn("002", dl_parts[0])
             self.assertEqual([c for c, _ in uploaded_batches], [5, 6])
 
+    def test_trigger_novels_stream_sync_retries_409_conflict_cleanly(self):
+        import io
+        import urllib.error as _uerr
+        import trigger_novels_stream_sync as ns
+
+        calls = {"post": 0}
+        def fake_api(url, api_key, method="GET", payload=None, timeout=30):
+            if url.endswith("/api/ext/novels"):
+                return {"novels": [{"id": "lord-of-the-mysteries"}]}
+            if method == "POST" and url.endswith("/api/ext/sync"):
+                calls["post"] += 1
+                if calls["post"] == 1:
+                    raise _uerr.HTTPError(url, 409, "Conflict", None, io.BytesIO(b'{"error":"active"}'))
+                return {"ok": True, "jobId": "j_123", "statusUrl": "/api/ext/sync/j_123"}
+            return {"job": {"status": "completed", "processedNovels": 1, "totalNovels": 1}}
+
+        with patch.object(ns, "_api_request", side_effect=fake_api), \
+             patch.object(ns.time, "sleep", return_value=None):
+            res = ns.trigger_and_wait_sync(
+                api_key="ns_test",
+                novel_ids=["lord-of-the-mysteries"],
+                operations=["audiobook_metadata"],
+                poll_interval_sec=0.01,
+            )
+        self.assertEqual(calls["post"], 2)
+        self.assertEqual(res["job"]["status"], "completed")
+
 
 if __name__ == "__main__":
     unittest.main()

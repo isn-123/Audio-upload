@@ -317,7 +317,7 @@ jobs:
           fi
           python3 -u trigger_novels_stream_sync.py \
             --novels $SYNC_IDS \
-            --operations audiobook_metadata new_chapter_detect covers \
+            --operations audiobook_metadata audiobook_resources covers \
             --per-novel \
             --split-operations \
             --stall-timeout 120 \
