@@ -1,400 +1,4331 @@
 {
   "novel": "Lord of the Mysteries",
+  "source": "youtube_timestamps_verified",
   "processed_parts": [
     {
       "part": 1,
       "source_file": "001 - Lord of the Mysteries Chapter 1-23 - Immersive audiobook experience.mp3",
       "nominal_range": "1-23",
       "aligned_range": "1-23",
-      "source_duration_sec": 20685.71,
+      "source_duration_sec": null,
       "chapters_detected": 23,
       "chapter_timeline": [
         {
           "chapter": 1,
-          "start": 0.0,
-          "end": 774.88
+          "start": 65.0,
+          "end": 774.0,
+          "confidence": 1.0
         },
         {
           "chapter": 2,
-          "start": 774.88,
-          "end": 1713.39
+          "start": 774.0,
+          "end": 1713.0,
+          "confidence": 1.0
         },
         {
           "chapter": 3,
-          "start": 1713.39,
-          "end": 2600.5
+          "start": 1713.0,
+          "end": 2601.0,
+          "confidence": 1.0
         },
         {
           "chapter": 4,
-          "start": 2600.5,
-          "end": 3683.5
+          "start": 2601.0,
+          "end": 3682.0,
+          "confidence": 1.0
         },
         {
           "chapter": 5,
-          "start": 3683.5,
-          "end": 4709.48
+          "start": 3682.0,
+          "end": 4708.0,
+          "confidence": 1.0
         },
         {
           "chapter": 6,
-          "start": 4709.48,
-          "end": 5639.54
+          "start": 4708.0,
+          "end": 5639.0,
+          "confidence": 1.0
         },
         {
           "chapter": 7,
-          "start": 5639.54,
-          "end": 6543.32
+          "start": 5639.0,
+          "end": 6542.0,
+          "confidence": 1.0
         },
         {
           "chapter": 8,
-          "start": 6543.32,
-          "end": 7655.2
+          "start": 6542.0,
+          "end": 7656.0,
+          "confidence": 1.0
         },
         {
           "chapter": 9,
-          "start": 7655.2,
-          "end": 8615.54
+          "start": 7656.0,
+          "end": 8615.0,
+          "confidence": 1.0
         },
         {
           "chapter": 10,
-          "start": 8615.54,
-          "end": 9422.46
+          "start": 8615.0,
+          "end": 9423.0,
+          "confidence": 1.0
         },
         {
           "chapter": 11,
-          "start": 9422.46,
-          "end": 10232.52
+          "start": 9423.0,
+          "end": 10233.0,
+          "confidence": 1.0
         },
         {
           "chapter": 12,
-          "start": 10232.52,
-          "end": 10998.45
+          "start": 10233.0,
+          "end": 10997.0,
+          "confidence": 1.0
         },
         {
           "chapter": 13,
-          "start": 10998.45,
-          "end": 11761.35
+          "start": 10997.0,
+          "end": 11763.0,
+          "confidence": 1.0
         },
         {
           "chapter": 14,
-          "start": 11761.35,
-          "end": 12773.08
+          "start": 11763.0,
+          "end": 12773.0,
+          "confidence": 1.0
         },
         {
           "chapter": 15,
-          "start": 12773.08,
-          "end": 13526.52
+          "start": 12773.0,
+          "end": 13527.0,
+          "confidence": 1.0
         },
         {
           "chapter": 16,
-          "start": 13526.52,
-          "end": 14777.5
+          "start": 13527.0,
+          "end": 14780.0,
+          "confidence": 1.0
         },
         {
           "chapter": 17,
-          "start": 14777.5,
-          "end": 15645.44
+          "start": 14780.0,
+          "end": 15645.0,
+          "confidence": 1.0
         },
         {
           "chapter": 18,
-          "start": 15645.44,
-          "end": 16537.42
+          "start": 15645.0,
+          "end": 16536.0,
+          "confidence": 1.0
         },
         {
           "chapter": 19,
-          "start": 16537.42,
-          "end": 17477.75
+          "start": 16536.0,
+          "end": 17477.0,
+          "confidence": 1.0
         },
         {
           "chapter": 20,
-          "start": 17477.75,
-          "end": 18605.84
+          "start": 17477.0,
+          "end": 18605.0,
+          "confidence": 1.0
         },
         {
           "chapter": 21,
-          "start": 18605.84,
-          "end": 19442.64
+          "start": 18605.0,
+          "end": 19446.0,
+          "confidence": 1.0
         },
         {
           "chapter": 22,
-          "start": 19442.64,
-          "end": 20185.6
+          "start": 19446.0,
+          "end": 20185.0,
+          "confidence": 1.0
         },
         {
           "chapter": 23,
-          "start": 20185.6,
-          "end": 20685.706
+          "start": 20185.0,
+          "end": null,
+          "confidence": 1.0
         }
       ],
       "skipped_chapters": [],
       "excluded_spans": [
         {
-          "start": 42.246,
-          "end": 48.158,
-          "reason": "confirmed_dead_silence",
-          "original_silence_sec": 7.113
-        },
-        {
-          "start": 57.667,
-          "end": 65.322,
-          "reason": "confirmed_dead_silence",
-          "original_silence_sec": 8.855
+          "start": 0.0,
+          "end": 65.0,
+          "reason": "youtube_intro_cut"
         }
       ],
       "non_speech_gaps": [],
       "needs_manual_review": false,
-      "review_reasons": [],
-      "chapters_split": true,
-      "chapter_files_generated": 23
+      "review_reasons": []
+    },
+    {
+      "part": 2,
+      "source_file": "002 - Lord of the Mysteries Chapter 24-73 - Immersive audiobook experience.mp3",
+      "nominal_range": "24-73",
+      "aligned_range": "23-73",
+      "source_duration_sec": null,
+      "chapters_detected": 51,
+      "chapter_timeline": [
+        {
+          "chapter": 23,
+          "start": 0.0,
+          "end": 362.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 24,
+          "start": 362.0,
+          "end": 1244.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 25,
+          "start": 1244.0,
+          "end": 2132.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 26,
+          "start": 2132.0,
+          "end": 3053.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 27,
+          "start": 3053.0,
+          "end": 3871.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 28,
+          "start": 3871.0,
+          "end": 4642.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 29,
+          "start": 4642.0,
+          "end": 5502.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 30,
+          "start": 5502.0,
+          "end": 6455.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 31,
+          "start": 6455.0,
+          "end": 7456.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 32,
+          "start": 7456.0,
+          "end": 8588.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 33,
+          "start": 8588.0,
+          "end": 9415.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 34,
+          "start": 9415.0,
+          "end": 10225.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 35,
+          "start": 10225.0,
+          "end": 11024.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 36,
+          "start": 11024.0,
+          "end": 11864.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 37,
+          "start": 11864.0,
+          "end": 12607.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 38,
+          "start": 12607.0,
+          "end": 13384.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 39,
+          "start": 13384.0,
+          "end": 14189.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 40,
+          "start": 14189.0,
+          "end": 15037.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 41,
+          "start": 15037.0,
+          "end": 15860.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 42,
+          "start": 15860.0,
+          "end": 16707.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 43,
+          "start": 16707.0,
+          "end": 17506.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 44,
+          "start": 17506.0,
+          "end": 18407.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 45,
+          "start": 18407.0,
+          "end": 19163.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 46,
+          "start": 19163.0,
+          "end": 20033.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 47,
+          "start": 20033.0,
+          "end": 20896.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 48,
+          "start": 20896.0,
+          "end": 21713.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 49,
+          "start": 21713.0,
+          "end": 22475.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 50,
+          "start": 22475.0,
+          "end": 23286.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 51,
+          "start": 23286.0,
+          "end": 24145.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 52,
+          "start": 24145.0,
+          "end": 24943.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 53,
+          "start": 24943.0,
+          "end": 25650.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 54,
+          "start": 25650.0,
+          "end": 26433.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 55,
+          "start": 26433.0,
+          "end": 27230.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 56,
+          "start": 27230.0,
+          "end": 27977.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 57,
+          "start": 27977.0,
+          "end": 28803.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 58,
+          "start": 28803.0,
+          "end": 29588.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 59,
+          "start": 29588.0,
+          "end": 30467.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 60,
+          "start": 30467.0,
+          "end": 31282.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 61,
+          "start": 31282.0,
+          "end": 32091.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 62,
+          "start": 32091.0,
+          "end": 32914.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 63,
+          "start": 32914.0,
+          "end": 33710.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 64,
+          "start": 33710.0,
+          "end": 34581.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 65,
+          "start": 34581.0,
+          "end": 35393.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 66,
+          "start": 35393.0,
+          "end": 36250.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 67,
+          "start": 36250.0,
+          "end": 37041.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 68,
+          "start": 37041.0,
+          "end": 37835.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 69,
+          "start": 37835.0,
+          "end": 38736.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 70,
+          "start": 38736.0,
+          "end": 39544.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 71,
+          "start": 39544.0,
+          "end": 40332.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 72,
+          "start": 40332.0,
+          "end": 41135.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 73,
+          "start": 41135.0,
+          "end": null,
+          "confidence": 1.0
+        }
+      ],
+      "skipped_chapters": [],
+      "excluded_spans": [],
+      "non_speech_gaps": [],
+      "needs_manual_review": false,
+      "review_reasons": []
+    },
+    {
+      "part": 3,
+      "source_file": "003 - Lord of the Mysteries Chapter 74-116 - Immersive audiobook experience.mp3",
+      "nominal_range": "74-116",
+      "aligned_range": "73-116",
+      "source_duration_sec": null,
+      "chapters_detected": 44,
+      "chapter_timeline": [
+        {
+          "chapter": 73,
+          "start": 0.0,
+          "end": 279.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 74,
+          "start": 279.0,
+          "end": 961.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 75,
+          "start": 961.0,
+          "end": 1862.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 76,
+          "start": 1862.0,
+          "end": 2733.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 77,
+          "start": 2733.0,
+          "end": 3516.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 78,
+          "start": 3516.0,
+          "end": 4448.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 79,
+          "start": 4448.0,
+          "end": 5233.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 80,
+          "start": 5233.0,
+          "end": 5995.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 81,
+          "start": 5995.0,
+          "end": 6773.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 82,
+          "start": 6773.0,
+          "end": 7644.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 83,
+          "start": 7644.0,
+          "end": 8429.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 84,
+          "start": 8429.0,
+          "end": 9240.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 85,
+          "start": 9240.0,
+          "end": 10018.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 86,
+          "start": 10018.0,
+          "end": 10959.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 87,
+          "start": 10959.0,
+          "end": 11723.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 88,
+          "start": 11723.0,
+          "end": 12550.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 89,
+          "start": 12550.0,
+          "end": 13402.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 90,
+          "start": 13402.0,
+          "end": 14326.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 91,
+          "start": 14326.0,
+          "end": 15121.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 92,
+          "start": 15121.0,
+          "end": 15884.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 93,
+          "start": 15884.0,
+          "end": 16672.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 94,
+          "start": 16672.0,
+          "end": 17513.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 95,
+          "start": 17513.0,
+          "end": 18285.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 96,
+          "start": 18285.0,
+          "end": 19186.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 97,
+          "start": 19186.0,
+          "end": 19988.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 98,
+          "start": 19988.0,
+          "end": 20924.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 99,
+          "start": 20924.0,
+          "end": 21677.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 100,
+          "start": 21677.0,
+          "end": 22527.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 101,
+          "start": 22527.0,
+          "end": 23383.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 102,
+          "start": 23383.0,
+          "end": 24075.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 103,
+          "start": 24075.0,
+          "end": 24862.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 104,
+          "start": 24862.0,
+          "end": 25619.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 105,
+          "start": 25619.0,
+          "end": 26541.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 106,
+          "start": 26541.0,
+          "end": 27410.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 107,
+          "start": 27410.0,
+          "end": 28128.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 108,
+          "start": 28128.0,
+          "end": 28940.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 109,
+          "start": 28940.0,
+          "end": 29707.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 110,
+          "start": 29707.0,
+          "end": 30481.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 111,
+          "start": 30481.0,
+          "end": 31153.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 112,
+          "start": 31153.0,
+          "end": 32003.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 113,
+          "start": 32003.0,
+          "end": 32597.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 114,
+          "start": 32597.0,
+          "end": 33369.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 115,
+          "start": 33369.0,
+          "end": 34197.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 116,
+          "start": 34197.0,
+          "end": null,
+          "confidence": 1.0
+        }
+      ],
+      "skipped_chapters": [],
+      "excluded_spans": [],
+      "non_speech_gaps": [],
+      "needs_manual_review": false,
+      "review_reasons": []
+    },
+    {
+      "part": 4,
+      "source_file": "004 - Lord of the Mysteries Chapter 117-170 - Immersive audiobook experience.mp3",
+      "nominal_range": "117-170",
+      "aligned_range": "116-170",
+      "source_duration_sec": null,
+      "chapters_detected": 55,
+      "chapter_timeline": [
+        {
+          "chapter": 116,
+          "start": 0.0,
+          "end": 79.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 117,
+          "start": 79.0,
+          "end": 862.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 118,
+          "start": 862.0,
+          "end": 1659.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 119,
+          "start": 1659.0,
+          "end": 2500.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 120,
+          "start": 2500.0,
+          "end": 3332.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 121,
+          "start": 3332.0,
+          "end": 4115.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 122,
+          "start": 4115.0,
+          "end": 4796.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 123,
+          "start": 4796.0,
+          "end": 5496.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 124,
+          "start": 5496.0,
+          "end": 6321.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 125,
+          "start": 6321.0,
+          "end": 7117.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 126,
+          "start": 7117.0,
+          "end": 7979.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 127,
+          "start": 7979.0,
+          "end": 8783.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 128,
+          "start": 8783.0,
+          "end": 9609.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 129,
+          "start": 9609.0,
+          "end": 10772.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 130,
+          "start": 10772.0,
+          "end": 11580.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 131,
+          "start": 11580.0,
+          "end": 12401.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 132,
+          "start": 12401.0,
+          "end": 13210.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 133,
+          "start": 13210.0,
+          "end": 14024.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 134,
+          "start": 14024.0,
+          "end": 14924.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 135,
+          "start": 14924.0,
+          "end": 15739.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 136,
+          "start": 15739.0,
+          "end": 16495.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 137,
+          "start": 16495.0,
+          "end": 17280.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 138,
+          "start": 17280.0,
+          "end": 18069.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 139,
+          "start": 18069.0,
+          "end": 18918.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 140,
+          "start": 18918.0,
+          "end": 19798.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 141,
+          "start": 19798.0,
+          "end": 20563.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 142,
+          "start": 20563.0,
+          "end": 21334.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 143,
+          "start": 21334.0,
+          "end": 22135.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 144,
+          "start": 22135.0,
+          "end": 22938.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 145,
+          "start": 22938.0,
+          "end": 23744.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 146,
+          "start": 23744.0,
+          "end": 24514.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 147,
+          "start": 24514.0,
+          "end": 25258.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 148,
+          "start": 25258.0,
+          "end": 26066.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 149,
+          "start": 26066.0,
+          "end": 26799.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 150,
+          "start": 26799.0,
+          "end": 27569.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 151,
+          "start": 27569.0,
+          "end": 28306.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 152,
+          "start": 28306.0,
+          "end": 29164.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 153,
+          "start": 29164.0,
+          "end": 29868.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 154,
+          "start": 29868.0,
+          "end": 30725.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 155,
+          "start": 30725.0,
+          "end": 31553.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 156,
+          "start": 31553.0,
+          "end": 32285.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 157,
+          "start": 32285.0,
+          "end": 33049.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 158,
+          "start": 33049.0,
+          "end": 33829.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 159,
+          "start": 33829.0,
+          "end": 34653.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 160,
+          "start": 34653.0,
+          "end": 35398.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 161,
+          "start": 35398.0,
+          "end": 36269.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 162,
+          "start": 36269.0,
+          "end": 37230.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 163,
+          "start": 37230.0,
+          "end": 37938.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 164,
+          "start": 37938.0,
+          "end": 38737.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 165,
+          "start": 38737.0,
+          "end": 39360.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 166,
+          "start": 39360.0,
+          "end": 40126.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 167,
+          "start": 40126.0,
+          "end": 40847.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 168,
+          "start": 40847.0,
+          "end": 41646.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 169,
+          "start": 41646.0,
+          "end": 42437.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 170,
+          "start": 42437.0,
+          "end": null,
+          "confidence": 1.0
+        }
+      ],
+      "skipped_chapters": [],
+      "excluded_spans": [],
+      "non_speech_gaps": [],
+      "needs_manual_review": false,
+      "review_reasons": []
+    },
+    {
+      "part": 5,
+      "source_file": "005 - Lord of the Mysteries Chapter 171-222 - Immersive audiobook experience.mp3",
+      "nominal_range": "171-222",
+      "aligned_range": "170-222",
+      "source_duration_sec": null,
+      "chapters_detected": 53,
+      "chapter_timeline": [
+        {
+          "chapter": 170,
+          "start": 0.0,
+          "end": 165.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 171,
+          "start": 165.0,
+          "end": 975.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 172,
+          "start": 975.0,
+          "end": 1756.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 173,
+          "start": 1756.0,
+          "end": 2540.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 174,
+          "start": 2540.0,
+          "end": 3317.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 175,
+          "start": 3317.0,
+          "end": 4139.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 176,
+          "start": 4139.0,
+          "end": 4920.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 177,
+          "start": 4920.0,
+          "end": 5710.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 178,
+          "start": 5710.0,
+          "end": 6470.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 179,
+          "start": 6470.0,
+          "end": 7260.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 180,
+          "start": 7260.0,
+          "end": 8033.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 181,
+          "start": 8033.0,
+          "end": 8807.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 182,
+          "start": 8807.0,
+          "end": 9613.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 183,
+          "start": 9613.0,
+          "end": 10386.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 184,
+          "start": 10386.0,
+          "end": 11324.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 185,
+          "start": 11324.0,
+          "end": 12132.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 186,
+          "start": 12132.0,
+          "end": 12919.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 187,
+          "start": 12919.0,
+          "end": 13701.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 188,
+          "start": 13701.0,
+          "end": 14555.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 189,
+          "start": 14555.0,
+          "end": 15373.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 190,
+          "start": 15373.0,
+          "end": 16159.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 191,
+          "start": 16159.0,
+          "end": 17005.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 192,
+          "start": 17005.0,
+          "end": 17774.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 193,
+          "start": 17774.0,
+          "end": 18538.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 194,
+          "start": 18538.0,
+          "end": 19297.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 195,
+          "start": 19297.0,
+          "end": 20145.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 196,
+          "start": 20145.0,
+          "end": 20930.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 197,
+          "start": 20930.0,
+          "end": 21753.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 198,
+          "start": 21753.0,
+          "end": 22532.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 199,
+          "start": 22532.0,
+          "end": 23373.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 200,
+          "start": 23373.0,
+          "end": 24328.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 201,
+          "start": 24328.0,
+          "end": 25070.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 202,
+          "start": 25070.0,
+          "end": 25860.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 203,
+          "start": 25860.0,
+          "end": 26642.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 204,
+          "start": 26642.0,
+          "end": 27430.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 205,
+          "start": 27430.0,
+          "end": 28276.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 206,
+          "start": 28276.0,
+          "end": 28976.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 207,
+          "start": 28976.0,
+          "end": 29825.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 208,
+          "start": 29825.0,
+          "end": 30583.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 209,
+          "start": 30583.0,
+          "end": 31272.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 210,
+          "start": 31272.0,
+          "end": 32352.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 211,
+          "start": 32352.0,
+          "end": 33169.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 212,
+          "start": 33169.0,
+          "end": 34048.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 213,
+          "start": 34048.0,
+          "end": 35028.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 214,
+          "start": 35028.0,
+          "end": 35839.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 215,
+          "start": 35839.0,
+          "end": 36782.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 216,
+          "start": 36782.0,
+          "end": 37604.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 217,
+          "start": 37604.0,
+          "end": 38418.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 218,
+          "start": 38418.0,
+          "end": 39276.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 219,
+          "start": 39276.0,
+          "end": 40053.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 220,
+          "start": 40053.0,
+          "end": 40828.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 221,
+          "start": 40828.0,
+          "end": 41675.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 222,
+          "start": 41675.0,
+          "end": null,
+          "confidence": 1.0
+        }
+      ],
+      "skipped_chapters": [],
+      "excluded_spans": [],
+      "non_speech_gaps": [],
+      "needs_manual_review": false,
+      "review_reasons": []
+    },
+    {
+      "part": 6,
+      "source_file": "006 - Lord of the Mysteries Chapter 223-254 - Immersive audiobook experience.mp3",
+      "nominal_range": "223-254",
+      "aligned_range": "222-254",
+      "source_duration_sec": null,
+      "chapters_detected": 33,
+      "chapter_timeline": [
+        {
+          "chapter": 222,
+          "start": 0.0,
+          "end": 209.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 223,
+          "start": 209.0,
+          "end": 1018.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 224,
+          "start": 1018.0,
+          "end": 1791.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 225,
+          "start": 1791.0,
+          "end": 2646.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 226,
+          "start": 2646.0,
+          "end": 3519.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 227,
+          "start": 3519.0,
+          "end": 4433.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 228,
+          "start": 4433.0,
+          "end": 5272.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 229,
+          "start": 5272.0,
+          "end": 6147.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 230,
+          "start": 6147.0,
+          "end": 7033.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 231,
+          "start": 7033.0,
+          "end": 7864.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 232,
+          "start": 7864.0,
+          "end": 8698.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 233,
+          "start": 8698.0,
+          "end": 9494.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 234,
+          "start": 9494.0,
+          "end": 10281.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 235,
+          "start": 10281.0,
+          "end": 11110.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 236,
+          "start": 11110.0,
+          "end": 11890.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 237,
+          "start": 11890.0,
+          "end": 12693.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 238,
+          "start": 12693.0,
+          "end": 13489.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 239,
+          "start": 13489.0,
+          "end": 14277.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 240,
+          "start": 14277.0,
+          "end": 15067.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 241,
+          "start": 15067.0,
+          "end": 15865.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 242,
+          "start": 15865.0,
+          "end": 16647.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 243,
+          "start": 16647.0,
+          "end": 17445.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 244,
+          "start": 17445.0,
+          "end": 18298.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 245,
+          "start": 18298.0,
+          "end": 19129.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 246,
+          "start": 19129.0,
+          "end": 19939.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 247,
+          "start": 19939.0,
+          "end": 20988.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 248,
+          "start": 20988.0,
+          "end": 21778.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 249,
+          "start": 21778.0,
+          "end": 22568.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 250,
+          "start": 22568.0,
+          "end": 23373.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 251,
+          "start": 23373.0,
+          "end": 24288.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 252,
+          "start": 24288.0,
+          "end": 25096.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 253,
+          "start": 25096.0,
+          "end": 25943.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 254,
+          "start": 25943.0,
+          "end": null,
+          "confidence": 1.0
+        }
+      ],
+      "skipped_chapters": [],
+      "excluded_spans": [],
+      "non_speech_gaps": [],
+      "needs_manual_review": false,
+      "review_reasons": []
+    },
+    {
+      "part": 7,
+      "source_file": "007 - Lord of the Mysteries Chapter 255-303- Immersive audiobook experience.mp3",
+      "nominal_range": "255-303",
+      "aligned_range": "254-303",
+      "source_duration_sec": null,
+      "chapters_detected": 50,
+      "chapter_timeline": [
+        {
+          "chapter": 254,
+          "start": 0.0,
+          "end": 781.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 255,
+          "start": 781.0,
+          "end": 1560.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 256,
+          "start": 1560.0,
+          "end": 2378.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 257,
+          "start": 2378.0,
+          "end": 3191.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 258,
+          "start": 3191.0,
+          "end": 4053.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 259,
+          "start": 4053.0,
+          "end": 4847.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 260,
+          "start": 4847.0,
+          "end": 5639.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 261,
+          "start": 5639.0,
+          "end": 6475.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 262,
+          "start": 6475.0,
+          "end": 7334.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 263,
+          "start": 7334.0,
+          "end": 8188.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 264,
+          "start": 8188.0,
+          "end": 8936.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 265,
+          "start": 8936.0,
+          "end": 9755.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 266,
+          "start": 9755.0,
+          "end": 10579.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 267,
+          "start": 10579.0,
+          "end": 11383.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 268,
+          "start": 11383.0,
+          "end": 12239.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 269,
+          "start": 12239.0,
+          "end": 12991.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 270,
+          "start": 12991.0,
+          "end": 13760.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 271,
+          "start": 13760.0,
+          "end": 14608.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 272,
+          "start": 14608.0,
+          "end": 15407.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 273,
+          "start": 15407.0,
+          "end": 16241.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 274,
+          "start": 16241.0,
+          "end": 17042.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 275,
+          "start": 17042.0,
+          "end": 17849.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 276,
+          "start": 17849.0,
+          "end": 18621.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 277,
+          "start": 18621.0,
+          "end": 19464.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 278,
+          "start": 19464.0,
+          "end": 20264.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 279,
+          "start": 20264.0,
+          "end": 21055.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 280,
+          "start": 21055.0,
+          "end": 21907.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 281,
+          "start": 21907.0,
+          "end": 22712.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 282,
+          "start": 22712.0,
+          "end": 23614.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 283,
+          "start": 23614.0,
+          "end": 24433.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 284,
+          "start": 24433.0,
+          "end": 25187.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 285,
+          "start": 25187.0,
+          "end": 26180.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 286,
+          "start": 26180.0,
+          "end": 27045.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 287,
+          "start": 27045.0,
+          "end": 27955.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 288,
+          "start": 27955.0,
+          "end": 28687.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 289,
+          "start": 28687.0,
+          "end": 29444.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 290,
+          "start": 29444.0,
+          "end": 30232.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 291,
+          "start": 30232.0,
+          "end": 30970.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 292,
+          "start": 30970.0,
+          "end": 31794.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 293,
+          "start": 31794.0,
+          "end": 32589.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 294,
+          "start": 32589.0,
+          "end": 33380.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 295,
+          "start": 33380.0,
+          "end": 34204.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 296,
+          "start": 34204.0,
+          "end": 34996.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 297,
+          "start": 34996.0,
+          "end": 35784.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 298,
+          "start": 35784.0,
+          "end": 36599.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 299,
+          "start": 36599.0,
+          "end": 37366.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 300,
+          "start": 37366.0,
+          "end": 38198.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 301,
+          "start": 38198.0,
+          "end": 39011.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 302,
+          "start": 39011.0,
+          "end": 39837.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 303,
+          "start": 39837.0,
+          "end": null,
+          "confidence": 1.0
+        }
+      ],
+      "skipped_chapters": [],
+      "excluded_spans": [],
+      "non_speech_gaps": [],
+      "needs_manual_review": false,
+      "review_reasons": []
     },
     {
       "part": 8,
       "source_file": "008 - Lord of the Mysteries chapter 304-347 - Immersive audiobook experience.mp3",
       "nominal_range": "304-347",
       "aligned_range": "303-347",
-      "source_duration_sec": 38413.28,
+      "source_duration_sec": null,
       "chapters_detected": 45,
       "chapter_timeline": [
         {
           "chapter": 303,
           "start": 0.0,
-          "end": 624.12
+          "end": 630.0,
+          "confidence": 1.0
         },
         {
           "chapter": 304,
-          "start": 624.12,
-          "end": 1451.44
+          "start": 630.0,
+          "end": 1455.0,
+          "confidence": 1.0
         },
         {
           "chapter": 305,
-          "start": 1451.44,
-          "end": 2294.5
+          "start": 1455.0,
+          "end": 2299.0,
+          "confidence": 1.0
         },
         {
           "chapter": 306,
-          "start": 2294.5,
-          "end": 3072.44
+          "start": 2299.0,
+          "end": 3077.0,
+          "confidence": 1.0
         },
         {
           "chapter": 307,
-          "start": 3072.44,
-          "end": 3915.7
+          "start": 3077.0,
+          "end": 3913.0,
+          "confidence": 1.0
         },
         {
           "chapter": 308,
-          "start": 3915.7,
-          "end": 4721.15
+          "start": 3913.0,
+          "end": 4718.0,
+          "confidence": 1.0
         },
         {
           "chapter": 309,
-          "start": 4721.15,
-          "end": 5543.18
+          "start": 4718.0,
+          "end": 5534.0,
+          "confidence": 1.0
         },
         {
           "chapter": 310,
-          "start": 5543.18,
-          "end": 6284.71
+          "start": 5534.0,
+          "end": 6279.0,
+          "confidence": 1.0
         },
         {
           "chapter": 311,
-          "start": 6284.71,
-          "end": 7081.2
+          "start": 6279.0,
+          "end": 7072.0,
+          "confidence": 1.0
         },
         {
           "chapter": 312,
-          "start": 7081.2,
-          "end": 7895.05
+          "start": 7072.0,
+          "end": 7896.0,
+          "confidence": 1.0
         },
         {
           "chapter": 313,
-          "start": 7895.05,
-          "end": 8718.54
+          "start": 7896.0,
+          "end": 8716.0,
+          "confidence": 1.0
         },
         {
           "chapter": 314,
-          "start": 8718.54,
-          "end": 9531.54
+          "start": 8716.0,
+          "end": 9524.0,
+          "confidence": 1.0
         },
         {
           "chapter": 315,
-          "start": 9531.54,
-          "end": 10382.2
+          "start": 9524.0,
+          "end": 10387.0,
+          "confidence": 1.0
         },
         {
           "chapter": 316,
-          "start": 10382.2,
-          "end": 11161.92
+          "start": 10387.0,
+          "end": 11164.0,
+          "confidence": 1.0
         },
         {
           "chapter": 317,
-          "start": 11161.92,
-          "end": 11948.87
+          "start": 11164.0,
+          "end": 11944.0,
+          "confidence": 1.0
         },
         {
           "chapter": 318,
-          "start": 11948.87,
-          "end": 12786.46
+          "start": 11944.0,
+          "end": 12789.0,
+          "confidence": 1.0
         },
         {
           "chapter": 319,
-          "start": 12786.46,
-          "end": 13572.7
+          "start": 12789.0,
+          "end": 13579.0,
+          "confidence": 1.0
         },
         {
           "chapter": 320,
-          "start": 13572.7,
-          "end": 14407.98
+          "start": 13579.0,
+          "end": 14277.0,
+          "confidence": 1.0
         },
         {
           "chapter": 321,
-          "start": 14407.98,
-          "end": 15227.2
+          "start": 14277.0,
+          "end": 15224.0,
+          "confidence": 1.0
         },
         {
           "chapter": 322,
-          "start": 15227.2,
-          "end": 16016.06
+          "start": 15224.0,
+          "end": 16018.0,
+          "confidence": 1.0
         },
         {
           "chapter": 323,
-          "start": 16016.06,
-          "end": 16816.34
+          "start": 16018.0,
+          "end": 16823.0,
+          "confidence": 1.0
         },
         {
           "chapter": 324,
-          "start": 16816.34,
-          "end": 17623.18
+          "start": 16823.0,
+          "end": 17632.0,
+          "confidence": 1.0
         },
         {
           "chapter": 325,
-          "start": 17623.18,
-          "end": 20141.49
+          "start": 17632.0,
+          "end": 20146.0,
+          "confidence": 1.0
         },
         {
           "chapter": 326,
-          "start": 20141.49,
-          "end": 20907.76
+          "start": 20146.0,
+          "end": 20908.0,
+          "confidence": 1.0
         },
         {
           "chapter": 327,
-          "start": 20907.76,
-          "end": 21745.63
+          "start": 20908.0,
+          "end": 21741.0,
+          "confidence": 1.0
         },
         {
           "chapter": 328,
-          "start": 21745.63,
-          "end": 22553.57
+          "start": 21741.0,
+          "end": 22549.0,
+          "confidence": 1.0
         },
         {
           "chapter": 329,
-          "start": 22553.57,
-          "end": 23330.02
+          "start": 22549.0,
+          "end": 23325.0,
+          "confidence": 1.0
         },
         {
           "chapter": 330,
-          "start": 23330.02,
-          "end": 24104.04
+          "start": 23325.0,
+          "end": 24097.0,
+          "confidence": 1.0
         },
         {
           "chapter": 331,
-          "start": 24104.04,
-          "end": 24882.02
+          "start": 24097.0,
+          "end": 24881.0,
+          "confidence": 1.0
         },
         {
           "chapter": 332,
-          "start": 24882.02,
-          "end": 25719.98
+          "start": 24881.0,
+          "end": 25719.0,
+          "confidence": 1.0
         },
         {
           "chapter": 333,
-          "start": 25719.98,
-          "end": 26536.34
+          "start": 25719.0,
+          "end": 26539.0,
+          "confidence": 1.0
         },
         {
           "chapter": 334,
-          "start": 26536.34,
-          "end": 27318.38
+          "start": 26539.0,
+          "end": 27321.0,
+          "confidence": 1.0
         },
         {
           "chapter": 335,
-          "start": 27318.38,
-          "end": 28104.35
+          "start": 27321.0,
+          "end": 28112.0,
+          "confidence": 1.0
         },
         {
           "chapter": 336,
-          "start": 28104.35,
-          "end": 28909.25
+          "start": 28112.0,
+          "end": 28908.0,
+          "confidence": 1.0
         },
         {
           "chapter": 337,
-          "start": 28909.25,
-          "end": 29699.96
+          "start": 28908.0,
+          "end": 29707.0,
+          "confidence": 1.0
         },
         {
           "chapter": 338,
-          "start": 29699.96,
-          "end": 30547.32
+          "start": 29707.0,
+          "end": 30552.0,
+          "confidence": 1.0
         },
         {
           "chapter": 339,
-          "start": 30547.32,
-          "end": 31366.95
+          "start": 30552.0,
+          "end": 31362.0,
+          "confidence": 1.0
         },
         {
           "chapter": 340,
-          "start": 31366.95,
-          "end": 32176.8
+          "start": 31362.0,
+          "end": 32174.0,
+          "confidence": 1.0
         },
         {
           "chapter": 341,
-          "start": 32176.8,
-          "end": 32985.47
+          "start": 32174.0,
+          "end": 32991.0,
+          "confidence": 1.0
         },
         {
           "chapter": 342,
-          "start": 32985.47,
-          "end": 33783.26
+          "start": 32991.0,
+          "end": 33789.0,
+          "confidence": 1.0
         },
         {
           "chapter": 343,
-          "start": 33783.26,
-          "end": 34565.65
+          "start": 33789.0,
+          "end": 34568.0,
+          "confidence": 1.0
         },
         {
           "chapter": 344,
-          "start": 34565.65,
-          "end": 35346.32
+          "start": 34568.0,
+          "end": 35351.0,
+          "confidence": 1.0
         },
         {
           "chapter": 345,
-          "start": 35346.32,
-          "end": 36146.08
+          "start": 35351.0,
+          "end": 36151.0,
+          "confidence": 1.0
         },
         {
           "chapter": 346,
-          "start": 36146.08,
-          "end": 36929.98
+          "start": 36151.0,
+          "end": 36928.0,
+          "confidence": 1.0
         },
         {
           "chapter": 347,
-          "start": 36929.98,
-          "end": 38413.282
+          "start": 36928.0,
+          "end": 37105.0,
+          "confidence": 1.0
         }
       ],
       "skipped_chapters": [],
       "excluded_spans": [
         {
-          "start": 18324.48,
-          "end": 20055.35,
-          "reason": "confirmed_dead_silence",
-          "original_silence_sec": 1732.07
+          "start": 18324.0,
+          "end": 20056.0,
+          "reason": "youtube_skip_span"
         },
         {
-          "start": 37104.41,
-          "end": 38412.682,
-          "reason": "confirmed_dead_silence",
-          "original_silence_sec": 1309.472
+          "start": 37105.0,
+          "end": null,
+          "reason": "youtube_trailing_silence"
         }
       ],
+      "non_speech_gaps": [],
+      "needs_manual_review": false,
+      "review_reasons": []
+    },
+    {
+      "part": 9,
+      "source_file": "009 - Lord of the Mysteries chapter 348-399 - Immersive audiobook experience.mp3",
+      "nominal_range": "348-399",
+      "aligned_range": "347-399",
+      "source_duration_sec": null,
+      "chapters_detected": 53,
+      "chapter_timeline": [
+        {
+          "chapter": 347,
+          "start": 0.0,
+          "end": 668.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 348,
+          "start": 668.0,
+          "end": 1434.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 349,
+          "start": 1434.0,
+          "end": 2254.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 350,
+          "start": 2254.0,
+          "end": 3186.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 351,
+          "start": 3186.0,
+          "end": 4011.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 352,
+          "start": 4011.0,
+          "end": 4829.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 353,
+          "start": 4829.0,
+          "end": 5597.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 354,
+          "start": 5597.0,
+          "end": 6492.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 355,
+          "start": 6492.0,
+          "end": 7309.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 356,
+          "start": 7309.0,
+          "end": 8068.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 357,
+          "start": 8068.0,
+          "end": 9024.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 358,
+          "start": 9024.0,
+          "end": 9818.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 359,
+          "start": 9818.0,
+          "end": 10630.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 360,
+          "start": 10630.0,
+          "end": 11424.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 361,
+          "start": 11424.0,
+          "end": 12224.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 362,
+          "start": 12224.0,
+          "end": 13005.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 363,
+          "start": 13005.0,
+          "end": 13838.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 364,
+          "start": 13838.0,
+          "end": 14643.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 365,
+          "start": 14643.0,
+          "end": 15439.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 366,
+          "start": 15439.0,
+          "end": 16261.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 367,
+          "start": 16261.0,
+          "end": 17031.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 368,
+          "start": 17031.0,
+          "end": 17854.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 369,
+          "start": 17854.0,
+          "end": 18636.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 370,
+          "start": 18636.0,
+          "end": 19458.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 371,
+          "start": 19458.0,
+          "end": 20290.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 372,
+          "start": 20290.0,
+          "end": 21104.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 373,
+          "start": 21104.0,
+          "end": 21921.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 374,
+          "start": 21921.0,
+          "end": 22761.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 375,
+          "start": 22761.0,
+          "end": 23596.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 376,
+          "start": 23596.0,
+          "end": 24360.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 377,
+          "start": 24360.0,
+          "end": 25160.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 378,
+          "start": 25160.0,
+          "end": 25985.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 379,
+          "start": 25985.0,
+          "end": 27016.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 380,
+          "start": 27016.0,
+          "end": 27932.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 381,
+          "start": 27932.0,
+          "end": 28753.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 382,
+          "start": 28753.0,
+          "end": 29566.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 383,
+          "start": 29566.0,
+          "end": 30376.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 384,
+          "start": 30376.0,
+          "end": 31173.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 385,
+          "start": 31173.0,
+          "end": 31970.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 386,
+          "start": 31970.0,
+          "end": 32723.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 387,
+          "start": 32723.0,
+          "end": 33625.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 388,
+          "start": 33625.0,
+          "end": 34396.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 389,
+          "start": 34396.0,
+          "end": 35202.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 390,
+          "start": 35202.0,
+          "end": 35955.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 391,
+          "start": 35955.0,
+          "end": 36714.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 392,
+          "start": 36714.0,
+          "end": 37422.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 393,
+          "start": 37422.0,
+          "end": 38254.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 394,
+          "start": 38254.0,
+          "end": 39029.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 395,
+          "start": 39029.0,
+          "end": 39798.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 396,
+          "start": 39798.0,
+          "end": 40598.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 397,
+          "start": 40598.0,
+          "end": 41431.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 398,
+          "start": 41431.0,
+          "end": 42225.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 399,
+          "start": 42225.0,
+          "end": null,
+          "confidence": 1.0
+        }
+      ],
+      "skipped_chapters": [],
+      "excluded_spans": [],
+      "non_speech_gaps": [],
+      "needs_manual_review": false,
+      "review_reasons": []
+    },
+    {
+      "part": 10,
+      "source_file": "010 - Lord of the Mysteries chapter 400-450 - Immersive audiobook experience.mp3",
+      "nominal_range": "400-450",
+      "aligned_range": "399-450",
+      "source_duration_sec": null,
+      "chapters_detected": 52,
+      "chapter_timeline": [
+        {
+          "chapter": 399,
+          "start": 0.0,
+          "end": 148.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 400,
+          "start": 148.0,
+          "end": 1011.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 401,
+          "start": 1011.0,
+          "end": 1842.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 402,
+          "start": 1842.0,
+          "end": 2618.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 403,
+          "start": 2618.0,
+          "end": 3403.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 404,
+          "start": 3403.0,
+          "end": 4219.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 405,
+          "start": 4219.0,
+          "end": 4995.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 406,
+          "start": 4995.0,
+          "end": 5782.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 407,
+          "start": 5782.0,
+          "end": 6533.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 408,
+          "start": 6533.0,
+          "end": 7317.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 409,
+          "start": 7317.0,
+          "end": 8124.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 410,
+          "start": 8124.0,
+          "end": 8921.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 411,
+          "start": 8921.0,
+          "end": 9723.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 412,
+          "start": 9723.0,
+          "end": 10503.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 413,
+          "start": 10503.0,
+          "end": 11325.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 414,
+          "start": 11325.0,
+          "end": 12132.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 415,
+          "start": 12132.0,
+          "end": 12916.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 416,
+          "start": 12916.0,
+          "end": 13746.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 417,
+          "start": 13746.0,
+          "end": 14559.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 418,
+          "start": 14559.0,
+          "end": 15372.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 419,
+          "start": 15372.0,
+          "end": 16142.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 420,
+          "start": 16142.0,
+          "end": 16915.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 421,
+          "start": 16915.0,
+          "end": 17746.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 422,
+          "start": 17746.0,
+          "end": 18557.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 423,
+          "start": 18557.0,
+          "end": 19389.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 424,
+          "start": 19389.0,
+          "end": 20171.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 425,
+          "start": 20171.0,
+          "end": 21045.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 426,
+          "start": 21045.0,
+          "end": 21876.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 427,
+          "start": 21876.0,
+          "end": 22686.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 428,
+          "start": 22686.0,
+          "end": 23514.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 429,
+          "start": 23514.0,
+          "end": 24432.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 430,
+          "start": 24432.0,
+          "end": 25216.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 431,
+          "start": 25216.0,
+          "end": 26020.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 432,
+          "start": 26020.0,
+          "end": 26815.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 433,
+          "start": 26815.0,
+          "end": 27620.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 434,
+          "start": 27620.0,
+          "end": 28388.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 435,
+          "start": 28388.0,
+          "end": 29224.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 436,
+          "start": 29224.0,
+          "end": 30082.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 437,
+          "start": 30082.0,
+          "end": 30868.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 438,
+          "start": 30868.0,
+          "end": 31655.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 439,
+          "start": 31655.0,
+          "end": 32447.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 440,
+          "start": 32447.0,
+          "end": 33242.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 441,
+          "start": 33242.0,
+          "end": 34025.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 442,
+          "start": 34025.0,
+          "end": 34810.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 443,
+          "start": 34810.0,
+          "end": 35612.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 444,
+          "start": 35612.0,
+          "end": 36405.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 445,
+          "start": 36405.0,
+          "end": 37218.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 446,
+          "start": 37218.0,
+          "end": 38050.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 447,
+          "start": 38050.0,
+          "end": 38866.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 448,
+          "start": 38866.0,
+          "end": 39714.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 449,
+          "start": 39714.0,
+          "end": 40657.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 450,
+          "start": 40657.0,
+          "end": null,
+          "confidence": 1.0
+        }
+      ],
+      "skipped_chapters": [],
+      "excluded_spans": [],
+      "non_speech_gaps": [],
+      "needs_manual_review": false,
+      "review_reasons": []
+    },
+    {
+      "part": 11,
+      "source_file": "011 - Lord of the Mysteries chapter 451-489 - Immersive audiobook experience.mp3",
+      "nominal_range": "451-489",
+      "aligned_range": "450-489",
+      "source_duration_sec": null,
+      "chapters_detected": 40,
+      "chapter_timeline": [
+        {
+          "chapter": 450,
+          "start": 0.0,
+          "end": 337.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 451,
+          "start": 337.0,
+          "end": 1191.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 452,
+          "start": 1191.0,
+          "end": 1990.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 453,
+          "start": 1990.0,
+          "end": 2819.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 454,
+          "start": 2819.0,
+          "end": 3640.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 455,
+          "start": 3640.0,
+          "end": 4460.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 456,
+          "start": 4460.0,
+          "end": 5241.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 457,
+          "start": 5241.0,
+          "end": 6069.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 458,
+          "start": 6069.0,
+          "end": 6925.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 459,
+          "start": 6925.0,
+          "end": 7697.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 460,
+          "start": 7697.0,
+          "end": 8494.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 461,
+          "start": 8494.0,
+          "end": 9309.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 462,
+          "start": 9309.0,
+          "end": 10117.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 463,
+          "start": 10117.0,
+          "end": 10961.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 464,
+          "start": 10961.0,
+          "end": 11749.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 465,
+          "start": 11749.0,
+          "end": 12546.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 466,
+          "start": 12546.0,
+          "end": 13316.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 467,
+          "start": 13316.0,
+          "end": 14120.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 468,
+          "start": 14120.0,
+          "end": 14885.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 469,
+          "start": 14885.0,
+          "end": 15694.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 470,
+          "start": 15694.0,
+          "end": 16498.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 471,
+          "start": 16498.0,
+          "end": 17286.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 472,
+          "start": 17286.0,
+          "end": 18095.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 473,
+          "start": 18095.0,
+          "end": 18929.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 474,
+          "start": 18929.0,
+          "end": 19745.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 475,
+          "start": 19745.0,
+          "end": 20611.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 476,
+          "start": 20611.0,
+          "end": 21460.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 477,
+          "start": 21460.0,
+          "end": 22282.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 478,
+          "start": 22282.0,
+          "end": 23122.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 479,
+          "start": 23122.0,
+          "end": 23997.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 480,
+          "start": 23997.0,
+          "end": 24838.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 481,
+          "start": 24838.0,
+          "end": 25746.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 482,
+          "start": 25746.0,
+          "end": 26578.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 483,
+          "start": 26578.0,
+          "end": 27385.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 484,
+          "start": 27385.0,
+          "end": 28194.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 485,
+          "start": 28194.0,
+          "end": 28988.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 486,
+          "start": 28988.0,
+          "end": 29831.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 487,
+          "start": 29831.0,
+          "end": 30702.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 488,
+          "start": 30702.0,
+          "end": 31535.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 489,
+          "start": 31535.0,
+          "end": null,
+          "confidence": 1.0
+        }
+      ],
+      "skipped_chapters": [],
+      "excluded_spans": [],
+      "non_speech_gaps": [],
+      "needs_manual_review": false,
+      "review_reasons": []
+    },
+    {
+      "part": 12,
+      "source_file": "012 - Lord of the Mysteries chapter 490-515 - Immersive audiobook experience.mp3",
+      "nominal_range": "490-515",
+      "aligned_range": "489-515",
+      "source_duration_sec": null,
+      "chapters_detected": 27,
+      "chapter_timeline": [
+        {
+          "chapter": 489,
+          "start": 0.0,
+          "end": 527.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 490,
+          "start": 527.0,
+          "end": 1315.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 491,
+          "start": 1315.0,
+          "end": 2103.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 492,
+          "start": 2103.0,
+          "end": 2920.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 493,
+          "start": 2920.0,
+          "end": 3731.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 494,
+          "start": 3731.0,
+          "end": 4562.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 495,
+          "start": 4562.0,
+          "end": 5367.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 496,
+          "start": 5367.0,
+          "end": 6160.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 497,
+          "start": 6160.0,
+          "end": 6957.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 498,
+          "start": 6957.0,
+          "end": 7816.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 499,
+          "start": 7816.0,
+          "end": 8660.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 500,
+          "start": 8660.0,
+          "end": 9496.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 501,
+          "start": 9496.0,
+          "end": 10346.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 502,
+          "start": 10346.0,
+          "end": 11192.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 503,
+          "start": 11192.0,
+          "end": 11996.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 504,
+          "start": 11996.0,
+          "end": 12782.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 505,
+          "start": 12782.0,
+          "end": 13599.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 506,
+          "start": 13599.0,
+          "end": 14481.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 507,
+          "start": 14481.0,
+          "end": 15339.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 508,
+          "start": 15339.0,
+          "end": 16162.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 509,
+          "start": 16162.0,
+          "end": 17148.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 510,
+          "start": 17148.0,
+          "end": 17999.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 511,
+          "start": 17999.0,
+          "end": 18847.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 512,
+          "start": 18847.0,
+          "end": 19836.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 513,
+          "start": 19836.0,
+          "end": 20669.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 514,
+          "start": 20669.0,
+          "end": 21549.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 515,
+          "start": 21549.0,
+          "end": null,
+          "confidence": 1.0
+        }
+      ],
+      "skipped_chapters": [],
+      "excluded_spans": [],
+      "non_speech_gaps": [],
+      "needs_manual_review": false,
+      "review_reasons": []
+    },
+    {
+      "part": 13,
+      "source_file": "013 - Lord of the Mysteries chapter 516-563 - Immersive audiobook experience.mp3",
+      "nominal_range": "516-563",
+      "aligned_range": "515-563",
+      "source_duration_sec": null,
+      "chapters_detected": 49,
+      "chapter_timeline": [
+        {
+          "chapter": 515,
+          "start": 0.0,
+          "end": 57.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 516,
+          "start": 57.0,
+          "end": 859.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 517,
+          "start": 859.0,
+          "end": 1667.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 518,
+          "start": 1667.0,
+          "end": 2487.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 519,
+          "start": 2487.0,
+          "end": 3264.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 520,
+          "start": 3264.0,
+          "end": 4050.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 521,
+          "start": 4050.0,
+          "end": 4830.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 522,
+          "start": 4830.0,
+          "end": 5689.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 523,
+          "start": 5689.0,
+          "end": 6443.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 524,
+          "start": 6443.0,
+          "end": 7274.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 525,
+          "start": 7274.0,
+          "end": 8038.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 526,
+          "start": 8038.0,
+          "end": 8880.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 527,
+          "start": 8880.0,
+          "end": 9666.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 528,
+          "start": 9666.0,
+          "end": 10511.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 529,
+          "start": 10511.0,
+          "end": 11334.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 530,
+          "start": 11334.0,
+          "end": 12118.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 531,
+          "start": 12118.0,
+          "end": 13007.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 532,
+          "start": 13007.0,
+          "end": 13822.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 533,
+          "start": 13822.0,
+          "end": 14630.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 534,
+          "start": 14630.0,
+          "end": 15426.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 535,
+          "start": 15426.0,
+          "end": 16209.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 536,
+          "start": 16209.0,
+          "end": 17007.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 537,
+          "start": 17007.0,
+          "end": 17826.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 538,
+          "start": 17826.0,
+          "end": 18651.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 539,
+          "start": 18651.0,
+          "end": 19482.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 540,
+          "start": 19482.0,
+          "end": 20321.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 541,
+          "start": 20321.0,
+          "end": 21159.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 542,
+          "start": 21159.0,
+          "end": 21962.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 543,
+          "start": 21962.0,
+          "end": 22876.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 544,
+          "start": 22876.0,
+          "end": 23742.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 545,
+          "start": 23742.0,
+          "end": 24662.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 546,
+          "start": 24662.0,
+          "end": 25547.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 547,
+          "start": 25547.0,
+          "end": 26342.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 548,
+          "start": 26342.0,
+          "end": 27253.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 549,
+          "start": 27253.0,
+          "end": 28083.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 550,
+          "start": 28083.0,
+          "end": 28888.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 551,
+          "start": 28888.0,
+          "end": 29723.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 552,
+          "start": 29723.0,
+          "end": 30541.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 553,
+          "start": 30541.0,
+          "end": 31314.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 554,
+          "start": 31314.0,
+          "end": 32094.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 555,
+          "start": 32094.0,
+          "end": 32889.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 556,
+          "start": 32889.0,
+          "end": 33699.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 557,
+          "start": 33699.0,
+          "end": 34633.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 558,
+          "start": 34633.0,
+          "end": 35528.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 559,
+          "start": 35528.0,
+          "end": 36375.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 560,
+          "start": 36375.0,
+          "end": 37213.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 561,
+          "start": 37213.0,
+          "end": 38152.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 562,
+          "start": 38152.0,
+          "end": 38962.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 563,
+          "start": 38962.0,
+          "end": null,
+          "confidence": 1.0
+        }
+      ],
+      "skipped_chapters": [],
+      "excluded_spans": [],
+      "non_speech_gaps": [],
+      "needs_manual_review": false,
+      "review_reasons": []
+    },
+    {
+      "part": 14,
+      "source_file": "014 - Lord of the Mysteries chapter 564-615 - Immersive audiobook experience.mp3",
+      "nominal_range": "564-615",
+      "aligned_range": "563-615",
+      "source_duration_sec": null,
+      "chapters_detected": 53,
+      "chapter_timeline": [
+        {
+          "chapter": 563,
+          "start": 0.0,
+          "end": 700.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 564,
+          "start": 700.0,
+          "end": 1517.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 565,
+          "start": 1517.0,
+          "end": 2322.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 566,
+          "start": 2322.0,
+          "end": 3094.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 567,
+          "start": 3094.0,
+          "end": 3882.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 568,
+          "start": 3882.0,
+          "end": 4772.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 569,
+          "start": 4772.0,
+          "end": 5595.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 570,
+          "start": 5595.0,
+          "end": 6349.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 571,
+          "start": 6349.0,
+          "end": 7157.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 572,
+          "start": 7157.0,
+          "end": 7939.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 573,
+          "start": 7939.0,
+          "end": 8830.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 574,
+          "start": 8830.0,
+          "end": 9621.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 575,
+          "start": 9621.0,
+          "end": 10405.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 576,
+          "start": 10405.0,
+          "end": 11287.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 577,
+          "start": 11287.0,
+          "end": 12085.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 578,
+          "start": 12085.0,
+          "end": 12839.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 579,
+          "start": 12839.0,
+          "end": 13670.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 580,
+          "start": 13670.0,
+          "end": 14523.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 581,
+          "start": 14523.0,
+          "end": 15363.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 582,
+          "start": 15363.0,
+          "end": 16182.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 583,
+          "start": 16182.0,
+          "end": 16973.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 584,
+          "start": 16973.0,
+          "end": 17803.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 585,
+          "start": 17803.0,
+          "end": 18574.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 586,
+          "start": 18574.0,
+          "end": 19442.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 587,
+          "start": 19442.0,
+          "end": 20269.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 588,
+          "start": 20269.0,
+          "end": 21091.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 589,
+          "start": 21091.0,
+          "end": 21893.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 590,
+          "start": 21893.0,
+          "end": 22690.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 591,
+          "start": 22690.0,
+          "end": 23498.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 592,
+          "start": 23498.0,
+          "end": 24325.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 593,
+          "start": 24325.0,
+          "end": 25149.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 594,
+          "start": 25149.0,
+          "end": 25964.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 595,
+          "start": 25964.0,
+          "end": 26753.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 596,
+          "start": 26753.0,
+          "end": 27599.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 597,
+          "start": 27599.0,
+          "end": 28412.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 598,
+          "start": 28412.0,
+          "end": 29193.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 599,
+          "start": 29193.0,
+          "end": 29851.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 600,
+          "start": 29851.0,
+          "end": 30668.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 601,
+          "start": 30668.0,
+          "end": 31524.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 602,
+          "start": 31524.0,
+          "end": 32312.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 603,
+          "start": 32312.0,
+          "end": 33122.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 604,
+          "start": 33122.0,
+          "end": 33919.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 605,
+          "start": 33919.0,
+          "end": 34679.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 606,
+          "start": 34679.0,
+          "end": 35644.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 607,
+          "start": 35644.0,
+          "end": 36492.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 608,
+          "start": 36492.0,
+          "end": 37290.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 609,
+          "start": 37290.0,
+          "end": 38098.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 610,
+          "start": 38098.0,
+          "end": 38922.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 611,
+          "start": 38922.0,
+          "end": 39788.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 612,
+          "start": 39788.0,
+          "end": 40620.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 613,
+          "start": 40620.0,
+          "end": 41488.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 614,
+          "start": 41488.0,
+          "end": 42171.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 615,
+          "start": 42171.0,
+          "end": null,
+          "confidence": 1.0
+        }
+      ],
+      "skipped_chapters": [],
+      "excluded_spans": [],
+      "non_speech_gaps": [],
+      "needs_manual_review": false,
+      "review_reasons": []
+    },
+    {
+      "part": 15,
+      "source_file": "015 - Lord of the Mysteries chapter 634-686 - Immersive audiobook experience.mp3",
+      "nominal_range": "634-686",
+      "aligned_range": "634-686",
+      "source_duration_sec": null,
+      "chapters_detected": 53,
+      "chapter_timeline": [
+        {
+          "chapter": 634,
+          "start": 0.0,
+          "end": 815.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 635,
+          "start": 815.0,
+          "end": 1653.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 636,
+          "start": 1653.0,
+          "end": 2450.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 637,
+          "start": 2450.0,
+          "end": 3255.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 638,
+          "start": 3255.0,
+          "end": 4038.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 639,
+          "start": 4038.0,
+          "end": 4823.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 640,
+          "start": 4823.0,
+          "end": 5594.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 641,
+          "start": 5594.0,
+          "end": 6406.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 642,
+          "start": 6406.0,
+          "end": 7210.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 643,
+          "start": 7210.0,
+          "end": 8012.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 644,
+          "start": 8012.0,
+          "end": 8861.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 645,
+          "start": 8861.0,
+          "end": 9637.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 646,
+          "start": 9637.0,
+          "end": 10472.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 647,
+          "start": 10472.0,
+          "end": 11241.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 648,
+          "start": 11241.0,
+          "end": 12040.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 649,
+          "start": 12040.0,
+          "end": 12864.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 650,
+          "start": 12864.0,
+          "end": 13684.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 651,
+          "start": 13684.0,
+          "end": 14473.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 652,
+          "start": 14473.0,
+          "end": 15313.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 653,
+          "start": 15313.0,
+          "end": 16107.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 654,
+          "start": 16107.0,
+          "end": 17019.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 655,
+          "start": 17019.0,
+          "end": 17799.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 656,
+          "start": 17799.0,
+          "end": 18653.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 657,
+          "start": 18653.0,
+          "end": 19426.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 658,
+          "start": 19426.0,
+          "end": 20220.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 659,
+          "start": 20220.0,
+          "end": 21000.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 660,
+          "start": 21000.0,
+          "end": 21793.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 661,
+          "start": 21793.0,
+          "end": 22599.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 662,
+          "start": 22599.0,
+          "end": 23360.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 663,
+          "start": 23360.0,
+          "end": 24152.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 664,
+          "start": 24152.0,
+          "end": 25065.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 665,
+          "start": 25065.0,
+          "end": 25875.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 666,
+          "start": 25875.0,
+          "end": 26648.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 667,
+          "start": 26648.0,
+          "end": 27490.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 668,
+          "start": 27490.0,
+          "end": 28308.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 669,
+          "start": 28308.0,
+          "end": 29098.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 670,
+          "start": 29098.0,
+          "end": 29893.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 671,
+          "start": 29893.0,
+          "end": 30669.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 672,
+          "start": 30669.0,
+          "end": 31472.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 673,
+          "start": 31472.0,
+          "end": 32300.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 674,
+          "start": 32300.0,
+          "end": 33069.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 675,
+          "start": 33069.0,
+          "end": 33869.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 676,
+          "start": 33869.0,
+          "end": 34679.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 677,
+          "start": 34679.0,
+          "end": 35510.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 678,
+          "start": 35510.0,
+          "end": 36297.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 679,
+          "start": 36297.0,
+          "end": 37170.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 680,
+          "start": 37170.0,
+          "end": 37950.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 681,
+          "start": 37950.0,
+          "end": 38727.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 682,
+          "start": 38727.0,
+          "end": 39610.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 683,
+          "start": 39610.0,
+          "end": 40456.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 684,
+          "start": 40456.0,
+          "end": 41255.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 685,
+          "start": 41255.0,
+          "end": 42059.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 686,
+          "start": 42059.0,
+          "end": null,
+          "confidence": 1.0
+        }
+      ],
+      "skipped_chapters": [],
+      "excluded_spans": [],
       "non_speech_gaps": [],
       "needs_manual_review": false,
       "review_reasons": []
@@ -404,339 +4335,1526 @@
       "source_file": "016 - Lord of the Mysteries chapter 687-695 - Immersive audiobook experience.mp3",
       "nominal_range": "687-695",
       "aligned_range": "687-695",
-      "source_duration_sec": 8786.92,
+      "source_duration_sec": null,
       "chapters_detected": 9,
       "chapter_timeline": [
         {
           "chapter": 687,
-          "start": 0.0,
-          "end": 918.59
+          "start": 74.0,
+          "end": 915.0,
+          "confidence": 1.0
         },
         {
           "chapter": 688,
-          "start": 918.59,
-          "end": 1724.34
+          "start": 915.0,
+          "end": 1721.0,
+          "confidence": 1.0
         },
         {
           "chapter": 689,
-          "start": 1724.34,
-          "end": 2504.4
+          "start": 1721.0,
+          "end": 2502.0,
+          "confidence": 1.0
         },
         {
           "chapter": 690,
-          "start": 2504.4,
-          "end": 3304.94
+          "start": 2502.0,
+          "end": 3294.0,
+          "confidence": 1.0
         },
         {
           "chapter": 691,
-          "start": 3304.94,
-          "end": 4084.84
+          "start": 3294.0,
+          "end": 4083.0,
+          "confidence": 1.0
         },
         {
           "chapter": 692,
-          "start": 4084.84,
-          "end": 4829.16
+          "start": 4083.0,
+          "end": 4835.0,
+          "confidence": 1.0
         },
         {
           "chapter": 693,
-          "start": 4829.16,
-          "end": 5602.32
+          "start": 4835.0,
+          "end": 5603.0,
+          "confidence": 1.0
         },
         {
           "chapter": 694,
-          "start": 5602.32,
-          "end": 6432.58
+          "start": 5603.0,
+          "end": 6437.0,
+          "confidence": 1.0
         },
         {
           "chapter": 695,
-          "start": 6432.58,
-          "end": 8786.918
+          "start": 6437.0,
+          "end": 6935.0,
+          "confidence": 1.0
         }
       ],
       "skipped_chapters": [],
       "excluded_spans": [
         {
-          "start": 0.6,
-          "end": 7.16,
-          "reason": "confirmed_dead_silence",
-          "original_silence_sec": 7.76
+          "start": 0.0,
+          "end": 74.0,
+          "reason": "youtube_intro_cut"
         },
         {
-          "start": 6934.42,
-          "end": 8786.318,
-          "reason": "confirmed_dead_silence",
-          "original_silence_sec": 1853.098
+          "start": 6935.0,
+          "end": null,
+          "reason": "youtube_trailing_silence"
         }
       ],
       "non_speech_gaps": [],
-      "needs_manual_review": true,
-      "review_reasons": [
-        "Uncertain speech alignment at 7.8s-29.6s (max_score=0.29)"
-      ]
+      "needs_manual_review": false,
+      "review_reasons": []
     },
     {
       "part": 17,
       "source_file": "017 - Lord of the Mysteries chapter 696-742 - Immersive audiobook experience.mp3",
       "nominal_range": "696-742",
       "aligned_range": "695-742",
-      "source_duration_sec": 42895.27,
+      "source_duration_sec": null,
       "chapters_detected": 48,
       "chapter_timeline": [
         {
           "chapter": 695,
-          "start": 0.0,
-          "end": 366.35
+          "start": 34.0,
+          "end": 366.0,
+          "confidence": 1.0
         },
         {
           "chapter": 696,
-          "start": 366.35,
-          "end": 1204.8
+          "start": 366.0,
+          "end": 1204.0,
+          "confidence": 1.0
         },
         {
           "chapter": 697,
-          "start": 1204.8,
-          "end": 2010.58
+          "start": 1204.0,
+          "end": 2008.0,
+          "confidence": 1.0
         },
         {
           "chapter": 698,
-          "start": 2010.58,
-          "end": 2833.08
+          "start": 2008.0,
+          "end": 2828.0,
+          "confidence": 1.0
         },
         {
           "chapter": 699,
-          "start": 2833.08,
-          "end": 3558.18
+          "start": 2828.0,
+          "end": 3566.0,
+          "confidence": 1.0
         },
         {
           "chapter": 700,
-          "start": 3558.18,
-          "end": 4381.53
+          "start": 3566.0,
+          "end": 4392.0,
+          "confidence": 1.0
         },
         {
           "chapter": 701,
-          "start": 4381.53,
-          "end": 5207.84
+          "start": 4392.0,
+          "end": 5206.0,
+          "confidence": 1.0
         },
         {
           "chapter": 702,
-          "start": 5207.84,
-          "end": 6008.4
+          "start": 5206.0,
+          "end": 6014.0,
+          "confidence": 1.0
         },
         {
           "chapter": 703,
-          "start": 6008.4,
-          "end": 6787.15
+          "start": 6014.0,
+          "end": 6790.0,
+          "confidence": 1.0
         },
         {
           "chapter": 704,
-          "start": 6787.15,
-          "end": 7545.52
+          "start": 6790.0,
+          "end": 7544.0,
+          "confidence": 1.0
         },
         {
           "chapter": 705,
-          "start": 7545.52,
-          "end": 8304.8
+          "start": 7544.0,
+          "end": 8310.0,
+          "confidence": 1.0
         },
         {
           "chapter": 706,
-          "start": 8304.8,
-          "end": 9074.16
+          "start": 8310.0,
+          "end": 9080.0,
+          "confidence": 1.0
         },
         {
           "chapter": 707,
-          "start": 9074.16,
-          "end": 9859.18
+          "start": 9080.0,
+          "end": 9868.0,
+          "confidence": 1.0
         },
         {
           "chapter": 708,
-          "start": 9859.18,
-          "end": 10663.76
+          "start": 9868.0,
+          "end": 10668.0,
+          "confidence": 1.0
         },
         {
           "chapter": 709,
-          "start": 10663.76,
-          "end": 11421.76
+          "start": 10668.0,
+          "end": 11425.0,
+          "confidence": 1.0
         },
         {
           "chapter": 710,
-          "start": 11421.76,
-          "end": 12083.23
+          "start": 11425.0,
+          "end": 12083.0,
+          "confidence": 1.0
         },
         {
           "chapter": 711,
-          "start": 12083.23,
-          "end": 12942.67
+          "start": 12083.0,
+          "end": 12936.0,
+          "confidence": 1.0
         },
         {
           "chapter": 712,
-          "start": 12942.67,
-          "end": 13728.65
+          "start": 12936.0,
+          "end": 13726.0,
+          "confidence": 1.0
         },
         {
           "chapter": 713,
-          "start": 13728.65,
-          "end": 14535.31
+          "start": 13726.0,
+          "end": 14538.0,
+          "confidence": 1.0
         },
         {
           "chapter": 714,
-          "start": 14535.31,
-          "end": 15318.01
+          "start": 14538.0,
+          "end": 15330.0,
+          "confidence": 1.0
         },
         {
           "chapter": 715,
-          "start": 15318.01,
-          "end": 16118.29
+          "start": 15330.0,
+          "end": 16116.0,
+          "confidence": 1.0
         },
         {
           "chapter": 716,
-          "start": 16118.29,
-          "end": 16903.91
+          "start": 16116.0,
+          "end": 16909.0,
+          "confidence": 1.0
         },
         {
           "chapter": 717,
-          "start": 16903.91,
-          "end": 17775.51
+          "start": 16909.0,
+          "end": 17779.0,
+          "confidence": 1.0
         },
         {
           "chapter": 718,
-          "start": 17775.51,
-          "end": 18588.47
+          "start": 17779.0,
+          "end": 18588.0,
+          "confidence": 1.0
         },
         {
           "chapter": 719,
-          "start": 18588.47,
-          "end": 19376.12
+          "start": 18588.0,
+          "end": 19369.0,
+          "confidence": 1.0
         },
         {
           "chapter": 720,
-          "start": 19376.12,
-          "end": 20191.55
+          "start": 19369.0,
+          "end": 20197.0,
+          "confidence": 1.0
         },
         {
           "chapter": 721,
-          "start": 20191.55,
-          "end": 21034.96
+          "start": 20197.0,
+          "end": 21029.0,
+          "confidence": 1.0
         },
         {
           "chapter": 722,
-          "start": 21034.96,
-          "end": 21870.34
+          "start": 21029.0,
+          "end": 21874.0,
+          "confidence": 1.0
         },
         {
           "chapter": 723,
-          "start": 21870.34,
-          "end": 22665.5
+          "start": 21874.0,
+          "end": 22676.0,
+          "confidence": 1.0
         },
         {
           "chapter": 724,
-          "start": 22665.5,
-          "end": 23500.34
+          "start": 22676.0,
+          "end": 23493.0,
+          "confidence": 1.0
         },
         {
           "chapter": 725,
-          "start": 23500.34,
-          "end": 24126.62
+          "start": 23493.0,
+          "end": 24129.0,
+          "confidence": 1.0
         },
         {
           "chapter": 726,
-          "start": 24126.62,
-          "end": 24936.54
+          "start": 24129.0,
+          "end": 24938.0,
+          "confidence": 1.0
         },
         {
           "chapter": 727,
-          "start": 24936.54,
-          "end": 25729.12
+          "start": 24938.0,
+          "end": 25735.0,
+          "confidence": 1.0
         },
         {
           "chapter": 728,
-          "start": 25729.12,
-          "end": 26555.54
+          "start": 25735.0,
+          "end": 26560.0,
+          "confidence": 1.0
         },
         {
           "chapter": 729,
-          "start": 26555.54,
-          "end": 27363.47
+          "start": 26560.0,
+          "end": 27355.0,
+          "confidence": 1.0
         },
         {
           "chapter": 730,
-          "start": 27363.47,
-          "end": 28120.7
+          "start": 27355.0,
+          "end": 28123.0,
+          "confidence": 1.0
         },
         {
           "chapter": 731,
-          "start": 28120.7,
-          "end": 28898.38
+          "start": 28123.0,
+          "end": 28900.0,
+          "confidence": 1.0
         },
         {
           "chapter": 732,
-          "start": 28898.38,
-          "end": 29683.53
+          "start": 28900.0,
+          "end": 29680.0,
+          "confidence": 1.0
         },
         {
           "chapter": 733,
-          "start": 29683.53,
-          "end": 30474.8
+          "start": 29680.0,
+          "end": 30470.0,
+          "confidence": 1.0
         },
         {
           "chapter": 734,
-          "start": 30474.8,
-          "end": 31248.96
+          "start": 30470.0,
+          "end": 31240.0,
+          "confidence": 1.0
         },
         {
           "chapter": 735,
-          "start": 31248.96,
-          "end": 32050.08
+          "start": 31240.0,
+          "end": 32055.0,
+          "confidence": 1.0
         },
         {
           "chapter": 736,
-          "start": 32050.08,
-          "end": 32881.38
+          "start": 32055.0,
+          "end": 32876.0,
+          "confidence": 1.0
         },
         {
           "chapter": 737,
-          "start": 32881.38,
-          "end": 33656.16
+          "start": 32876.0,
+          "end": 33654.0,
+          "confidence": 1.0
         },
         {
           "chapter": 738,
-          "start": 33656.16,
-          "end": 34364.92
+          "start": 33654.0,
+          "end": 34360.0,
+          "confidence": 1.0
         },
         {
           "chapter": 739,
-          "start": 34364.92,
-          "end": 35203.24
+          "start": 34360.0,
+          "end": 35205.0,
+          "confidence": 1.0
         },
         {
           "chapter": 740,
-          "start": 35203.24,
-          "end": 35972.72
+          "start": 35205.0,
+          "end": 35970.0,
+          "confidence": 1.0
         },
         {
           "chapter": 741,
-          "start": 35972.72,
-          "end": 36810.88
+          "start": 35970.0,
+          "end": 36805.0,
+          "confidence": 1.0
         },
         {
           "chapter": 742,
-          "start": 36810.88,
-          "end": 42895.267
+          "start": 36805.0,
+          "end": 36918.0,
+          "confidence": 1.0
         }
       ],
       "skipped_chapters": [],
       "excluded_spans": [
         {
-          "start": 36917.26,
-          "end": 42894.667,
-          "reason": "confirmed_dead_silence",
-          "original_silence_sec": 5978.607
+          "start": 0.0,
+          "end": 34.0,
+          "reason": "youtube_intro_cut"
+        },
+        {
+          "start": 36918.0,
+          "end": null,
+          "reason": "youtube_trailing_silence"
         }
       ],
       "non_speech_gaps": [],
-      "needs_manual_review": true,
-      "review_reasons": [
-        "Uncertain speech alignment at 2.3s-33.5s (max_score=0.00)"
-      ]
+      "needs_manual_review": false,
+      "review_reasons": []
+    },
+    {
+      "part": 18,
+      "source_file": "018 - Lord of the Mysteries chapter 743-793 - Immersive audiobook experience.mp3",
+      "nominal_range": "743-793",
+      "aligned_range": "742-793",
+      "source_duration_sec": null,
+      "chapters_detected": 52,
+      "chapter_timeline": [
+        {
+          "chapter": 742,
+          "start": 24.0,
+          "end": 675.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 743,
+          "start": 675.0,
+          "end": 1448.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 744,
+          "start": 1448.0,
+          "end": 2256.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 745,
+          "start": 2256.0,
+          "end": 3058.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 746,
+          "start": 3058.0,
+          "end": 3837.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 747,
+          "start": 3837.0,
+          "end": 4670.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 748,
+          "start": 4670.0,
+          "end": 5484.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 749,
+          "start": 5484.0,
+          "end": 6333.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 750,
+          "start": 6333.0,
+          "end": 7128.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 751,
+          "start": 7128.0,
+          "end": 7960.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 752,
+          "start": 7960.0,
+          "end": 8757.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 753,
+          "start": 8757.0,
+          "end": 9573.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 754,
+          "start": 9573.0,
+          "end": 10399.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 755,
+          "start": 10399.0,
+          "end": 11115.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 756,
+          "start": 11115.0,
+          "end": 11885.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 757,
+          "start": 11885.0,
+          "end": 12660.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 758,
+          "start": 12660.0,
+          "end": 13578.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 759,
+          "start": 13578.0,
+          "end": 14370.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 760,
+          "start": 14370.0,
+          "end": 15172.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 761,
+          "start": 15172.0,
+          "end": 15968.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 762,
+          "start": 15968.0,
+          "end": 16769.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 763,
+          "start": 16769.0,
+          "end": 17560.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 764,
+          "start": 17560.0,
+          "end": 18374.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 765,
+          "start": 18374.0,
+          "end": 19180.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 766,
+          "start": 19180.0,
+          "end": 19984.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 767,
+          "start": 19984.0,
+          "end": 20725.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 768,
+          "start": 20725.0,
+          "end": 21488.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 769,
+          "start": 21488.0,
+          "end": 22250.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 770,
+          "start": 22250.0,
+          "end": 23000.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 771,
+          "start": 23000.0,
+          "end": 23795.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 772,
+          "start": 23795.0,
+          "end": 24585.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 773,
+          "start": 24585.0,
+          "end": 25338.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 774,
+          "start": 25338.0,
+          "end": 26007.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 775,
+          "start": 26007.0,
+          "end": 26760.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 776,
+          "start": 26760.0,
+          "end": 27519.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 777,
+          "start": 27519.0,
+          "end": 28308.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 778,
+          "start": 28308.0,
+          "end": 29088.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 779,
+          "start": 29088.0,
+          "end": 29885.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 780,
+          "start": 29885.0,
+          "end": 30660.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 781,
+          "start": 30660.0,
+          "end": 31418.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 782,
+          "start": 31418.0,
+          "end": 32202.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 783,
+          "start": 32202.0,
+          "end": 33035.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 784,
+          "start": 33035.0,
+          "end": 33799.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 785,
+          "start": 33799.0,
+          "end": 34538.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 786,
+          "start": 34538.0,
+          "end": 35279.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 787,
+          "start": 35279.0,
+          "end": 36079.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 788,
+          "start": 36079.0,
+          "end": 36877.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 789,
+          "start": 36877.0,
+          "end": 37620.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 790,
+          "start": 37620.0,
+          "end": 38397.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 791,
+          "start": 38397.0,
+          "end": 39123.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 792,
+          "start": 39123.0,
+          "end": 39880.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 793,
+          "start": 39880.0,
+          "end": null,
+          "confidence": 1.0
+        }
+      ],
+      "skipped_chapters": [],
+      "excluded_spans": [
+        {
+          "start": 0.0,
+          "end": 24.0,
+          "reason": "youtube_intro_cut"
+        }
+      ],
+      "non_speech_gaps": [],
+      "needs_manual_review": false,
+      "review_reasons": []
+    },
+    {
+      "part": 19,
+      "source_file": "019 - Lord of the Mysteries chapter 794-847 - Immersive audiobook experience.mp3",
+      "nominal_range": "794-847",
+      "aligned_range": "793-847",
+      "source_duration_sec": null,
+      "chapters_detected": 55,
+      "chapter_timeline": [
+        {
+          "chapter": 793,
+          "start": 0.0,
+          "end": 682.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 794,
+          "start": 682.0,
+          "end": 1510.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 795,
+          "start": 1510.0,
+          "end": 2299.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 796,
+          "start": 2299.0,
+          "end": 3122.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 797,
+          "start": 3122.0,
+          "end": 3906.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 798,
+          "start": 3906.0,
+          "end": 4687.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 799,
+          "start": 4687.0,
+          "end": 5313.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 800,
+          "start": 5313.0,
+          "end": 5950.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 801,
+          "start": 5950.0,
+          "end": 6665.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 802,
+          "start": 6665.0,
+          "end": 7336.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 803,
+          "start": 7336.0,
+          "end": 8135.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 804,
+          "start": 8135.0,
+          "end": 8840.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 805,
+          "start": 8840.0,
+          "end": 9620.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 806,
+          "start": 9620.0,
+          "end": 10405.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 807,
+          "start": 10405.0,
+          "end": 11192.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 808,
+          "start": 11192.0,
+          "end": 11943.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 809,
+          "start": 11943.0,
+          "end": 12732.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 810,
+          "start": 12732.0,
+          "end": 13598.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 811,
+          "start": 13598.0,
+          "end": 14352.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 812,
+          "start": 14352.0,
+          "end": 15115.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 813,
+          "start": 15115.0,
+          "end": 15913.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 814,
+          "start": 15913.0,
+          "end": 16724.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 815,
+          "start": 16724.0,
+          "end": 17553.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 816,
+          "start": 17553.0,
+          "end": 18311.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 817,
+          "start": 18311.0,
+          "end": 19076.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 818,
+          "start": 19076.0,
+          "end": 19839.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 819,
+          "start": 19839.0,
+          "end": 20665.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 820,
+          "start": 20665.0,
+          "end": 21485.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 821,
+          "start": 21485.0,
+          "end": 22284.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 822,
+          "start": 22284.0,
+          "end": 23050.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 823,
+          "start": 23050.0,
+          "end": 23885.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 824,
+          "start": 23885.0,
+          "end": 24644.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 825,
+          "start": 24644.0,
+          "end": 25424.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 826,
+          "start": 25424.0,
+          "end": 26230.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 827,
+          "start": 26230.0,
+          "end": 27069.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 828,
+          "start": 27069.0,
+          "end": 28005.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 829,
+          "start": 28005.0,
+          "end": 28860.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 830,
+          "start": 28860.0,
+          "end": 29639.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 831,
+          "start": 29639.0,
+          "end": 30504.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 832,
+          "start": 30504.0,
+          "end": 31274.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 833,
+          "start": 31274.0,
+          "end": 31978.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 834,
+          "start": 31978.0,
+          "end": 32497.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 835,
+          "start": 32497.0,
+          "end": 33334.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 836,
+          "start": 33334.0,
+          "end": 34144.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 837,
+          "start": 34144.0,
+          "end": 34934.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 838,
+          "start": 34934.0,
+          "end": 35752.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 839,
+          "start": 35752.0,
+          "end": 36529.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 840,
+          "start": 36529.0,
+          "end": 37258.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 841,
+          "start": 37258.0,
+          "end": 38085.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 842,
+          "start": 38085.0,
+          "end": 38898.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 843,
+          "start": 38898.0,
+          "end": 39838.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 844,
+          "start": 39838.0,
+          "end": 40634.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 845,
+          "start": 40634.0,
+          "end": 41414.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 846,
+          "start": 41414.0,
+          "end": 42185.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 847,
+          "start": 42185.0,
+          "end": null,
+          "confidence": 1.0
+        }
+      ],
+      "skipped_chapters": [],
+      "excluded_spans": [],
+      "non_speech_gaps": [],
+      "needs_manual_review": false,
+      "review_reasons": []
+    },
+    {
+      "part": 20,
+      "source_file": "020 - Lord of the Mysteries chapter 850-889 - Immersive auidobook experience.mp3",
+      "nominal_range": "850-889",
+      "aligned_range": "850-889",
+      "source_duration_sec": null,
+      "chapters_detected": 40,
+      "chapter_timeline": [
+        {
+          "chapter": 850,
+          "start": 482.0,
+          "end": 1258.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 851,
+          "start": 1258.0,
+          "end": 2052.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 852,
+          "start": 2052.0,
+          "end": 2827.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 853,
+          "start": 2827.0,
+          "end": 3600.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 854,
+          "start": 3600.0,
+          "end": 4374.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 855,
+          "start": 4374.0,
+          "end": 5168.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 856,
+          "start": 5168.0,
+          "end": 5974.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 857,
+          "start": 5974.0,
+          "end": 6828.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 858,
+          "start": 6828.0,
+          "end": 7635.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 859,
+          "start": 7635.0,
+          "end": 8425.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 860,
+          "start": 8425.0,
+          "end": 9166.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 861,
+          "start": 9166.0,
+          "end": 9960.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 862,
+          "start": 9960.0,
+          "end": 10800.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 863,
+          "start": 10800.0,
+          "end": 11607.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 864,
+          "start": 11607.0,
+          "end": 12402.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 865,
+          "start": 12402.0,
+          "end": 13150.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 866,
+          "start": 13150.0,
+          "end": 13946.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 867,
+          "start": 13946.0,
+          "end": 16440.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 868,
+          "start": 16440.0,
+          "end": 17134.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 869,
+          "start": 17134.0,
+          "end": 17846.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 870,
+          "start": 17846.0,
+          "end": 18500.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 871,
+          "start": 18500.0,
+          "end": 19137.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 872,
+          "start": 19137.0,
+          "end": 19826.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 873,
+          "start": 19826.0,
+          "end": 20616.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 874,
+          "start": 20616.0,
+          "end": 21376.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 875,
+          "start": 21376.0,
+          "end": 22173.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 876,
+          "start": 22173.0,
+          "end": 22962.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 877,
+          "start": 22962.0,
+          "end": 23760.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 878,
+          "start": 23760.0,
+          "end": 24520.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 879,
+          "start": 24520.0,
+          "end": 25338.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 880,
+          "start": 25338.0,
+          "end": 26162.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 881,
+          "start": 26162.0,
+          "end": 27009.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 882,
+          "start": 27009.0,
+          "end": 27803.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 883,
+          "start": 27803.0,
+          "end": 28554.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 884,
+          "start": 28554.0,
+          "end": 29353.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 885,
+          "start": 29353.0,
+          "end": 30160.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 886,
+          "start": 30160.0,
+          "end": 30942.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 887,
+          "start": 30942.0,
+          "end": 31706.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 888,
+          "start": 31706.0,
+          "end": 32503.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 889,
+          "start": 32503.0,
+          "end": null,
+          "confidence": 1.0
+        }
+      ],
+      "skipped_chapters": [],
+      "excluded_spans": [
+        {
+          "start": 0.0,
+          "end": 482.0,
+          "reason": "youtube_intro_cut"
+        },
+        {
+          "start": 14201.0,
+          "end": 15945.0,
+          "reason": "youtube_skip_span"
+        }
+      ],
+      "non_speech_gaps": [],
+      "needs_manual_review": false,
+      "review_reasons": []
+    },
+    {
+      "part": 21,
+      "source_file": "021 - Lord of the Mysteries chapter 890-934 - Immersive audiobook experience.mp3",
+      "nominal_range": "890-934",
+      "aligned_range": "889-915",
+      "source_duration_sec": null,
+      "chapters_detected": 27,
+      "chapter_timeline": [
+        {
+          "chapter": 889,
+          "start": 27.0,
+          "end": 696.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 890,
+          "start": 696.0,
+          "end": 1456.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 891,
+          "start": 1456.0,
+          "end": 2277.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 892,
+          "start": 2277.0,
+          "end": 3032.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 893,
+          "start": 3032.0,
+          "end": 3796.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 894,
+          "start": 3796.0,
+          "end": 4569.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 895,
+          "start": 4569.0,
+          "end": 5340.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 896,
+          "start": 5340.0,
+          "end": 6093.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 897,
+          "start": 6093.0,
+          "end": 6863.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 898,
+          "start": 6863.0,
+          "end": 7678.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 899,
+          "start": 7678.0,
+          "end": 8479.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 900,
+          "start": 8479.0,
+          "end": 9254.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 901,
+          "start": 9254.0,
+          "end": 10063.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 902,
+          "start": 10063.0,
+          "end": 10856.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 903,
+          "start": 10856.0,
+          "end": 11647.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 904,
+          "start": 11647.0,
+          "end": 12401.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 905,
+          "start": 12401.0,
+          "end": 13185.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 906,
+          "start": 13185.0,
+          "end": 13936.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 907,
+          "start": 13936.0,
+          "end": 14731.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 908,
+          "start": 14731.0,
+          "end": 15534.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 909,
+          "start": 15534.0,
+          "end": 16323.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 910,
+          "start": 16323.0,
+          "end": 17099.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 911,
+          "start": 17099.0,
+          "end": 17861.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 912,
+          "start": 17861.0,
+          "end": 18630.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 913,
+          "start": 18630.0,
+          "end": 19263.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 914,
+          "start": 19263.0,
+          "end": 19895.0,
+          "confidence": 1.0
+        },
+        {
+          "chapter": 915,
+          "start": 19895.0,
+          "end": 20585.0,
+          "confidence": 1.0
+        }
+      ],
+      "skipped_chapters": [],
+      "excluded_spans": [
+        {
+          "start": 0.0,
+          "end": 27.0,
+          "reason": "youtube_intro_cut"
+        },
+        {
+          "start": 20585.0,
+          "end": null,
+          "reason": "unverified_post_915_audio"
+        }
+      ],
+      "non_speech_gaps": [],
+      "needs_manual_review": false,
+      "review_reasons": []
     }
   ]
 }

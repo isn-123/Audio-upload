@@ -1870,6 +1870,238 @@ class TestOptimizationReconstructionAndSync(unittest.TestCase):
             "Lord of the Mysteries/sub1.dat",
         ])
 
+    def test_lotm_precomputed_audit_covers_parts_1_to_21_cleanly(self):
+        audit_path = os.path.join(REPO_ROOT, "audits", "lotm_precomputed.json")
+        self.assertTrue(os.path.exists(audit_path))
+        with open(audit_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        self.assertEqual(data.get("novel"), "Lord of the Mysteries")
+        pps = data.get("processed_parts", [])
+        self.assertEqual([p["part"] for p in pps], list(range(1, 22)))
+
+        all_chs = set()
+        by_part = {}
+        for pp in pps:
+            pnum = int(pp["part"])
+            tl = pp["chapter_timeline"]
+            self.assertTrue(tl, f"Part {pnum} has empty timeline")
+            for idx, item in enumerate(tl):
+                if idx > 0:
+                    self.assertEqual(item["chapter"], tl[idx - 1]["chapter"] + 1)
+                    self.assertEqual(item["start"], tl[idx - 1]["end"])
+                if item["end"] is not None:
+                    self.assertGreater(item["end"], item["start"])
+                all_chs.add(int(item["chapter"]))
+            by_part[pnum] = pp
+
+        self.assertEqual(len(all_chs), 895)
+        self.assertEqual(min(all_chs), 1)
+        self.assertEqual(max(all_chs), 915)
+        # Key anomaly & boundary checks
+        self.assertEqual(by_part[1]["chapter_timeline"][0]["start"], 65.0)
+        self.assertEqual(by_part[15]["chapter_timeline"][0], {"chapter": 634, "start": 0.0, "end": 815.0, "confidence": 1.0})
+        ch835 = next(x for x in by_part[19]["chapter_timeline"] if x["chapter"] == 835)
+        self.assertEqual(ch835["start"], 32497.0)
+        ch873 = next(x for x in by_part[20]["chapter_timeline"] if x["chapter"] == 873)
+        self.assertEqual(ch873["start"], 19826.0)
+        self.assertEqual(by_part[21]["chapter_timeline"][-1]["chapter"], 915)
+        self.assertEqual(by_part[21]["chapter_timeline"][-1]["end"], 20585.0)
+
+    def test_reconstruct_batch_chapters_and_require_cached_audit_skips_whisper(self):
+        import contextlib
+        import shutil
+        import subprocess as sp
+        import reconstruct_audiobooks as ra
+
+        has_ffmpeg = bool(shutil.which("ffmpeg"))
+
+        fake_chapters = {}
+        for ch in range(1, 10):
+            # 125w (~51s) for normal chapters, 260w (~106s) for split Ch 3 (~60s + 45s)
+            repeat_n = 85 if ch == 3 else 42
+            txt = " ".join(f"klein chapter{ch} token{i}" for i in range(repeat_n))
+            fake_chapters[ch] = {
+                "number": ch,
+                "title": f"Chapter {ch}: Title {ch}",
+                "sentences_display": [txt],
+                "tokens": ra._norm_tokens(txt),
+                "opening_tokens": ra._norm_tokens(txt)[:24],
+            }
+
+        fake_discovered = {
+            "audio_items": [
+                {"audio_item": {"id": "p1", "name": "001 - Lord of the Mysteries Chapter 1-3.mp3", "size": 0, "download": "https://dl.example/p1.mp3"}},
+                {"audio_item": {"id": "p2", "name": "002 - Lord of the Mysteries Chapter 4-6.mp3", "size": 0, "download": "https://dl.example/p2.mp3"}},
+                {"audio_item": {"id": "p3", "name": "003 - Lord of the Mysteries Chapter 7-9.mp3", "size": 0, "download": "https://dl.example/p3.mp3"}},
+            ]
+        }
+
+        cached_doc = {
+            "novel": "Lord of the Mysteries",
+            "processed_parts": [
+                {
+                    "part": 1,
+                    "chapter_timeline": [
+                        {"chapter": 1, "start": 10.0, "end": 60.0},
+                        {"chapter": 2, "start": 60.0, "end": 120.0},
+                        {"chapter": 3, "start": 120.0, "end": None},
+                    ],
+                    "excluded_spans": [{"start": 0.0, "end": 10.0, "reason": "youtube_intro_cut"}],
+                },
+                {
+                    "part": 2,
+                    "chapter_timeline": [
+                        {"chapter": 3, "start": 0.0, "end": 45.0},
+                        {"chapter": 4, "start": 45.0, "end": 100.0},
+                        {"chapter": 5, "start": 100.0, "end": 150.0},
+                        {"chapter": 6, "start": 150.0, "end": None},
+                    ],
+                    "excluded_spans": [],
+                },
+            ],
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            audit_json = os.path.join(tmp, "cached_audit.json")
+            with open(audit_json, "w", encoding="utf-8") as f:
+                json.dump(cached_doc, f)
+
+            src_mp3 = os.path.join(tmp, "sample.mp3")
+            if has_ffmpeg:
+                sp.run([
+                    "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "sine=frequency=330:duration=180",
+                    "-c:a", "libmp3lame", "-b:a", "32k", src_mp3,
+                ], check=True)
+            else:
+                with open(src_mp3, "wb") as f:
+                    f.write(b"\xff\xfb\x90\x00" * 512)
+
+            dur_map = {os.path.abspath(src_mp3): 180.0}
+
+            def _fake_dur(p):
+                ap = os.path.abspath(p)
+                if ap in dur_map:
+                    return dur_map[ap]
+                if "mp3" in ap.lower():
+                    return 180.0
+                return 60.0
+
+            def _fake_reencode(s_mp3, keeps, out_opus, **kw):
+                with open(out_opus, "wb") as f:
+                    f.write(b"OggS" * 512)
+                dur_map[os.path.abspath(out_opus)] = max(0.5, sum(b - a for a, b in keeps))
+                return True
+
+            def _fake_concat(h_p, t_p, out_p, **kw):
+                with open(out_p, "wb") as f:
+                    f.write(b"OggS" * 512)
+                dur_map[os.path.abspath(out_p)] = _fake_dur(h_p) + _fake_dur(t_p)
+                return True
+
+            def _fake_thumb(**kw):
+                with open(kw["output_path"], "wb") as f:
+                    f.write(b"RIFF\x00\x00\x00\x00WEBPVP8 ")
+                return True
+
+            dl_parts = []
+            def fake_dl(url, dest_path, expected_size=None, retries=4):
+                dl_parts.append(os.path.basename(dest_path))
+                shutil.copy2(src_mp3, dest_path)
+
+            uploaded_batches = []
+            def fake_upload_batch(*, bundles, **kw):
+                out = []
+                for b in bundles:
+                    ch_n = int(b["chapter_range"])
+                    dur_s = (ra.get_audio_duration(b["audio_path"]) if has_ffmpeg else _fake_dur(b["audio_path"])) or 0.0
+                    uploaded_batches.append((ch_n, round(dur_s, 1)))
+                    out.append({"role": "chapter_audio", "chapters": [ch_n], "original_name": os.path.basename(b["audio_path"]), "path": f"Lord of the Mysteries/{ch_n}.dat", "duration_sec": dur_s, "size_mb": 0.5})
+                return out
+
+            def fake_upload_single(*, chapter_range, audio_path, **kw):
+                ch_n = int(chapter_range)
+                dur_s = (ra.get_audio_duration(audio_path) if has_ffmpeg else _fake_dur(audio_path)) or 0.0
+                uploaded_batches.append((ch_n, round(dur_s, 1)))
+                return {"all": [{"role": "chapter_audio", "chapters": [ch_n], "original_name": os.path.basename(audio_path), "path": f"Lord of the Mysteries/{ch_n}.dat", "duration_sec": dur_s, "size_mb": 0.5}]}
+
+            @contextlib.contextmanager
+            def _maybe_mock_ffmpeg():
+                if has_ffmpeg:
+                    yield
+                else:
+                    orig_shutil_copy = ra.shutil.copy2
+                    def _copy_track(src, dst, *a, **kw):
+                        res = orig_shutil_copy(src, dst, *a, **kw)
+                        if os.path.abspath(src) in dur_map:
+                            dur_map[os.path.abspath(dst)] = dur_map[os.path.abspath(src)]
+                        return res
+                    with patch.object(ra, "get_audio_duration", side_effect=_fake_dur), \
+                         patch.object(ra, "_reencode_keep_intervals_to_opus", side_effect=_fake_reencode), \
+                         patch.object(ra, "_concat_opus_fragments", side_effect=_fake_concat), \
+                         patch.object(ra, "generate_chapter_thumbnail", side_effect=_fake_thumb), \
+                         patch.object(ra, "embed_chapters_into_audio", return_value=True), \
+                         patch.object(ra, "embed_cover_in_audio", return_value=True), \
+                         patch.object(ra.shutil, "copy2", side_effect=_copy_track):
+                        yield
+
+            with patch.dict(os.environ, {"HF_TOKEN": "hf_dummy"}), \
+                 patch.object(ra, "load_all_novel_chapters", return_value=(fake_chapters, fake_discovered)), \
+                 patch.object(ra, "ensure_novel_assets", return_value={}), \
+                 patch.object(ra, "ensure_novel_font", return_value=None), \
+                 patch.object(ra, "fetch_hf_db_records", return_value=[{"role": "series_cover"}, {"role": "series_poster"}]), \
+                 patch.object(ra, "_stream_download_with_retry", side_effect=fake_dl), \
+                 patch.object(ra, "transcribe_audio_cached", side_effect=AssertionError("Whisper should never run")) as mock_w, \
+                 patch.object(ra, "detect_audio_silences", side_effect=AssertionError("Silence detection should never run")), \
+                 patch.object(ra, "generate_series_assets_bundle", side_effect=AssertionError("Existing covers should not regenerate")), \
+                 patch.object(ra, "upload_bundles_batch_to_hf", side_effect=fake_upload_batch), \
+                 patch.object(ra, "upload_bundle_to_hf", side_effect=fake_upload_single), \
+                 _maybe_mock_ffmpeg():
+                rep1 = ra.reconstruct_novel(
+                    novel_name="Lord of the Mysteries",
+                    work_dir=os.path.join(tmp, "run1"),
+                    from_audit=audit_json,
+                    max_chapters=4,
+                    require_cached_audit=True,
+                )
+            mock_w.assert_not_called()
+            # Part 3 has no cached audit and must never be downloaded; Ch 1, 2, stitched 3 (~105s), 4 uploaded (not 5, 6)
+            self.assertEqual(len(dl_parts), 2)
+            self.assertEqual([c for c, _ in uploaded_batches], [1, 2, 3, 4])
+            ch3_dur = dict(uploaded_batches)[3]
+            self.assertGreater(ch3_dur, 95.0)
+            self.assertLess(ch3_dur, 112.0)
+            self.assertEqual(sum(p.get("chapter_files_generated", 0) for p in rep1["processed_parts"]), 4)
+
+            # Second daily run with Ch 1..4 already on HF: must skip Part 1 without downloading and upload only Ch 5 & 6
+            hf_after_batch1 = [
+                {"role": "series_cover"},
+                {"role": "series_poster"},
+                *[{"role": "chapter_audio", "chapters": [c], "original_name": f"Lord of the Mysteries - Chapter {c}.opus", "duration_sec": d, "size_mb": 0.5} for c, d in uploaded_batches],
+            ]
+            dl_parts.clear()
+            uploaded_batches.clear()
+            with patch.dict(os.environ, {"HF_TOKEN": "hf_dummy"}), \
+                 patch.object(ra, "load_all_novel_chapters", return_value=(fake_chapters, fake_discovered)), \
+                 patch.object(ra, "ensure_novel_assets", return_value={}), \
+                 patch.object(ra, "ensure_novel_font", return_value=None), \
+                 patch.object(ra, "fetch_hf_db_records", return_value=hf_after_batch1), \
+                 patch.object(ra, "_stream_download_with_retry", side_effect=fake_dl), \
+                 patch.object(ra, "transcribe_audio_cached", side_effect=AssertionError("Whisper should never run")), \
+                 patch.object(ra, "upload_bundles_batch_to_hf", side_effect=fake_upload_batch), \
+                 patch.object(ra, "upload_bundle_to_hf", side_effect=fake_upload_single), \
+                 _maybe_mock_ffmpeg():
+                ra.reconstruct_novel(
+                    novel_name="Lord of the Mysteries",
+                    work_dir=os.path.join(tmp, "run2"),
+                    from_audit=audit_json,
+                    max_chapters=4,
+                    require_cached_audit=True,
+                )
+            self.assertEqual(len(dl_parts), 1)
+            self.assertIn("002", dl_parts[0])
+            self.assertEqual([c for c, _ in uploaded_batches], [5, 6])
+
 
 if __name__ == "__main__":
     unittest.main()

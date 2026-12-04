@@ -1287,6 +1287,7 @@ def _build_complete_chapter_bundle(
     whisper_segments: list[dict] = None,
     raw_run: dict = None,
     source_part: int = None,
+    is_stitched: bool = False,
     bitrate: int = 64,
     err_label: str = "",
 ) -> dict:
@@ -1349,6 +1350,8 @@ def _build_complete_chapter_bundle(
     extra_meta = {"duration_sec": round(est_dur, 2)}
     if source_part is not None:
         extra_meta["source_part"] = int(source_part)
+    if is_stitched:
+        extra_meta["stitched"] = True
     return {
         "audio_path": out_opus,
         "cover_path": out_cover,
@@ -1417,6 +1420,61 @@ def _load_cached_part_audits(from_audit) -> dict[int, dict]:
     return cached
 
 
+def _parse_int_range_filter(spec: str = None) -> set[int] | None:
+    if not spec:
+        return None
+    vals = set()
+    for tok in str(spec).split(","):
+        tok = tok.strip()
+        if not tok:
+            continue
+        if "-" in tok:
+            a, b = tok.split("-", 1)
+            vals.update(range(int(a), int(b) + 1))
+        elif tok.isdigit():
+            vals.add(int(tok))
+    return vals or None
+
+
+def _resolve_cached_part_audit(cached_pp: dict, chapters: dict, dur: float) -> tuple[list[dict], list[dict]]:
+    """Resolves `end: null` sentinel bounds in cached timeline/exclusions against actual `dur`."""
+    total_dur = max(0.0, float(dur or 0.0))
+    runs = []
+    for tl_item in cached_pp.get("chapter_timeline") or []:
+        ch_n = int(tl_item["chapter"])
+        st = max(0.0, float(tl_item["start"]))
+        raw_end = tl_item.get("end")
+        en = total_dur if raw_end is None else float(raw_end)
+        if total_dur > 0:
+            st = min(st, total_dur)
+            en = min(en, total_dur)
+        if en <= st + 0.05:
+            continue
+        runs.append({
+            "chapter": ch_n,
+            "title": chapters[ch_n]["title"] if ch_n in chapters else f"Chapter {ch_n}",
+            "start": round(st, 3),
+            "end": round(en, 3),
+            "confidence": tl_item.get("confidence", 0.9),
+        })
+
+    excl_spans = []
+    for sp in cached_pp.get("excluded_spans") or []:
+        st = max(0.0, float(sp["start"]))
+        raw_end = sp.get("end")
+        en = total_dur if raw_end is None else float(raw_end)
+        if total_dur > 0:
+            st = min(st, total_dur)
+            en = min(en, total_dur)
+        if en <= st + 0.05:
+            continue
+        sp_copy = dict(sp)
+        sp_copy["start"] = round(st, 3)
+        sp_copy["end"] = round(en, 3)
+        excl_spans.append(sp_copy)
+    return runs, excl_spans
+
+
 def reconstruct_novel(
     novel_name: str,
     repo_id: str = "ausable14/DB",
@@ -1433,6 +1491,9 @@ def reconstruct_novel(
     audit_out_path: str = None,
     split_chapters: bool = True,
     from_audit: str = None,
+    chapters_filter: str = None,
+    max_chapters: int = None,
+    require_cached_audit: bool = False,
 ) -> dict:
     """
     End-to-end reconstruction & alignment verification for `novel_name`.
@@ -1485,17 +1546,9 @@ def reconstruct_novel(
 
     ngram_index = build_chapter_ngram_index(chapters)
 
-    # Filter parts if requested (e.g., "1-10" or "19,20")
-    selected_parts = None
-    if parts_filter:
-        selected_parts = set()
-        for tok in parts_filter.split(","):
-            tok = tok.strip()
-            if "-" in tok:
-                a, b = tok.split("-", 1)
-                selected_parts.update(range(int(a), int(b) + 1))
-            elif tok.isdigit():
-                selected_parts.add(int(tok))
+    # Filter parts & chapters if requested (e.g., parts="1-10", chapters="1-100", max_chapters=100)
+    selected_parts = _parse_int_range_filter(parts_filter)
+    explicit_chapters = _parse_int_range_filter(chapters_filter)
 
     # Sort audio items numerically by leading part number
     sorted_items = sorted(audio_items, key=lambda x: _extract_part_and_range(x["audio_item"].get("name", ""))[0])
@@ -1511,8 +1564,9 @@ def reconstruct_novel(
         "anomalies": [],
     }
 
-    # First ensure series cover.webp + poster.webp exist on HF (skip in deferred parallel slices; handled once in merge step)
-    if upload_hf and not audit_only and not defer_index:
+    # First ensure series cover.webp + poster.webp exist on HF (skip in deferred parallel slices or if already present)
+    existing_roles = {r.get("role") for r in existing_records if isinstance(r, dict)}
+    if upload_hf and not audit_only and not defer_index and not {"series_cover", "series_poster"}.issubset(existing_roles):
         generate_series_assets_bundle(
             series_title=novel_name,
             out_dir=os.path.join(work_dir, "series_covers"),
@@ -1533,12 +1587,30 @@ def reconstruct_novel(
         generate_markdown_audit_report(audit_report, os.path.splitext(audit_json_path)[0] + ".md")
 
     collected_hf_records = []
+    deferred_boundary_meta: dict[int, dict] = {}
     boundary_cache_dir = os.path.join(work_dir, "boundary_cache")
     os.makedirs(boundary_cache_dir, exist_ok=True)
     precomputed_audits = _load_cached_part_audits(from_audit)
     if precomputed_audits:
         print(f"[⚡] Loaded cached alignments for {len(precomputed_audits)} part(s): {sorted(precomputed_audits.keys())}", flush=True)
 
+    active_covered = single_covered_ch_set if split_chapters else covered_ch_set
+    pending_stitch_chs = set()
+    if split_chapters and not force_existing:
+        for ch_n, prev_meta in single_ch_meta.items():
+            if explicit_chapters is not None and ch_n not in explicit_chapters:
+                continue
+            if prev_meta.get("stitched"):
+                continue
+            prev_est = _estimate_record_duration_sec(prev_meta)
+            exp_d = _expected_chapter_duration_sec(chapters.get(ch_n))
+            if 0.0 < prev_est < 0.78 * exp_d:
+                pending_stitch_chs.add(ch_n)
+
+    # Pre-plan eligible parts and determine exact batch target_chapters without touching Whisper or GDrive for unneeded parts
+    prelim_entries = []
+    uncovered_ordered = []
+    seen_uncovered = set()
     for entry in sorted_items:
         a_it = entry["audio_item"]
         raw_name = a_it.get("name", "")
@@ -1546,15 +1618,83 @@ def reconstruct_novel(
         if selected_parts is not None and part_num not in selected_parts:
             continue
 
-        # Check if exact range already exists validly on HF
-        active_covered = single_covered_ch_set if split_chapters else covered_ch_set
-        if not force_existing and nom_start is not None and nom_end is not None:
-            expected_range = set(range(nom_start, nom_end + 1))
-            if expected_range.issubset(active_covered) and not audit_only:
+        cached_pp = precomputed_audits.get(part_num) if (not audit_only) else None
+        if require_cached_audit and (audit_only or not (cached_pp and cached_pp.get("chapter_timeline"))):
+            print(f"[→] Skipping part {part_num:03d}: no cached audit (--require-cached-audit disables Whisper).", flush=True)
+            continue
+
+        part_known_chs = None
+        if cached_pp and cached_pp.get("chapter_timeline"):
+            part_known_chs = sorted({int(x["chapter"]) for x in cached_pp["chapter_timeline"]})
+        elif nom_start is not None and nom_end is not None:
+            part_known_chs = list(range(nom_start, nom_end + 1))
+
+        part_stitch_targets = set()
+        if part_known_chs and pending_stitch_chs:
+            boundary_set = {part_known_chs[0], part_known_chs[-1]}
+            for c in boundary_set.intersection(pending_stitch_chs):
+                prev_sp = (single_ch_meta.get(c) or {}).get("source_part")
+                if prev_sp is None or int(prev_sp) != int(part_num):
+                    part_stitch_targets.add(c)
+
+        if not force_existing and not audit_only and part_known_chs:
+            check_chs = [c for c in part_known_chs if (explicit_chapters is None or c in explicit_chapters)]
+            needs_in_part = [c for c in check_chs if (c not in active_covered or c in part_stitch_targets)]
+            if not needs_in_part:
                 print(f"[→] Skipping part {part_num:03d} ({nom_start}-{nom_end}): already covered validly on HF.", flush=True)
                 audit_report["skipped_existing_parts"].append({"part": part_num, "range": f"{nom_start}-{nom_end}"})
                 continue
 
+        if explicit_chapters is not None and part_known_chs is not None:
+            if not any(c in explicit_chapters for c in part_known_chs):
+                continue
+
+        if part_known_chs:
+            for c in part_known_chs:
+                if explicit_chapters is not None and c not in explicit_chapters:
+                    continue
+                if (force_existing or c not in active_covered) and c not in seen_uncovered:
+                    seen_uncovered.add(c)
+                    uncovered_ordered.append(c)
+
+        prelim_entries.append((entry, raw_name, part_num, nom_start, nom_end, cached_pp, set(part_known_chs) if part_known_chs else None))
+
+    target_chapters = set(explicit_chapters) if explicit_chapters is not None else None
+    if max_chapters is not None and max_chapters > 0 and not audit_only:
+        batch_chs = set(uncovered_ordered[:int(max_chapters)])
+        active_stitch_chs = {
+            c for c in pending_stitch_chs
+            if any(
+                item[6] and c in (min(item[6]), max(item[6]))
+                and ((single_ch_meta.get(c) or {}).get("source_part") is None or int(single_ch_meta[c]["source_part"]) != int(item[2]))
+                for item in prelim_entries
+            )
+        }
+        target_chapters = batch_chs | active_stitch_chs
+        if batch_chs:
+            print(f"[📦] Daily batch limit={int(max_chapters)}: selected {len(batch_chs)} chapter(s) ({min(batch_chs)}..{max(batch_chs)}).", flush=True)
+        else:
+            print(f"[📦] Daily batch limit={int(max_chapters)}: 0 remaining uncovered chapters in scope.", flush=True)
+
+    planned_entries = []
+    for item in prelim_entries:
+        _, _, _, _, _, _, p_chs = item
+        if target_chapters is not None and p_chs is not None:
+            if not p_chs.intersection(target_chapters):
+                continue
+        planned_entries.append(item)
+
+    future_chs_after_part = []
+    running_future = set()
+    for item in reversed(planned_entries):
+        future_chs_after_part.append(set(running_future))
+        p_chs = item[6]
+        if p_chs:
+            running_future.update(p_chs if target_chapters is None else p_chs.intersection(target_chapters))
+    future_chs_after_part.reverse()
+
+    for entry_idx, (entry, raw_name, part_num, nom_start, nom_end, cached_pp, _) in enumerate(planned_entries):
+        a_it = entry["audio_item"]
         part_dir = os.path.join(work_dir, f"part_{part_num:03d}")
         os.makedirs(part_dir, exist_ok=True)
         local_mp3 = os.path.join(part_dir, raw_name)
@@ -1563,30 +1703,22 @@ def reconstruct_novel(
         _stream_download_with_retry(dl_url, local_mp3, expected_size=a_it.get("size"))
 
         dur = get_audio_duration(local_mp3) or 0.0
-        cached_pp = precomputed_audits.get(part_num) if (not audit_only) else None
         if cached_pp and cached_pp.get("chapter_timeline"):
             print(f"  [⚡] Reusing verified audit for Part {part_num:03d} ({len(cached_pp['chapter_timeline'])} chapters) — skipping Whisper!", flush=True)
             w_segs = []
-            runs = []
-            for tl_item in cached_pp["chapter_timeline"]:
-                ch_n = int(tl_item["chapter"])
-                runs.append({
-                    "chapter": ch_n,
-                    "title": chapters[ch_n]["title"] if ch_n in chapters else f"Chapter {ch_n}",
-                    "start": float(tl_item["start"]),
-                    "end": float(tl_item["end"]),
-                    "confidence": tl_item.get("confidence", 0.9),
-                })
+            runs, resolved_excl = _resolve_cached_part_audit(cached_pp, chapters, dur)
             non_speech_gaps = list(cached_pp.get("non_speech_gaps") or [])
             audit = {
                 "chapter_runs": runs,
-                "excluded_spans": list(cached_pp.get("excluded_spans") or []),
+                "excluded_spans": resolved_excl,
                 "skipped_chapters": list(cached_pp.get("skipped_chapters") or []),
                 "anomalies": [],
                 "needs_manual_review": bool(cached_pp.get("needs_manual_review", False)),
                 "review_reasons": list(cached_pp.get("review_reasons") or []),
             }
         else:
+            if require_cached_audit:
+                raise RuntimeError(f"Part {part_num:03d} missing cached audit while --require-cached-audit is enabled.")
             silences = detect_audio_silences(local_mp3, noise_db=-40.0, min_duration_sec=4.5)
             whisper_cache = os.path.join(part_dir, f"{os.path.splitext(raw_name)[0]}.whisper.json")
             w_segs = transcribe_audio_cached(local_mp3, whisper_cache, model_size=whisper_model)
@@ -1716,12 +1848,47 @@ def reconstruct_novel(
         if split_chapters:
             for r_idx, r in enumerate(runs):
                 ch_num = int(r["chapter"])
+                if target_chapters is not None and ch_num not in target_chapters:
+                    continue
                 is_boundary = (r_idx == 0 or r_idx == len(runs) - 1)
                 ch_keep = _intersect_intervals(r["start"], r["end"], keep_intervals)
                 if not ch_keep:
                     continue
                 cur_est_dur = max(0.5, sum(b - a for a, b in ch_keep) - 0.025 * max(0, len(ch_keep) - 1))
                 exp_dur = _expected_chapter_duration_sec(chapters.get(ch_num))
+
+                if (
+                    r_idx == len(runs) - 1
+                    and ch_num in future_chs_after_part[entry_idx]
+                    and not force_existing
+                    and ch_num not in single_covered_ch_set
+                    and cur_est_dur < 0.90 * exp_dur
+                ):
+                    local_b_cache = os.path.join(boundary_cache_dir, f"ch_{ch_num}.opus")
+                    if not _reencode_keep_intervals_to_opus(local_mp3, ch_keep, local_b_cache, bitrate=64):
+                        raise RuntimeError(f"Opus encoding failed for {raw_name} Chapter {ch_num}")
+                    h_dur = get_audio_duration(local_b_cache) or cur_est_dur
+                    single_covered_ch_set.add(ch_num)
+                    single_ch_meta[ch_num] = {
+                        "chapters": [ch_num],
+                        "original_name": f"{novel_name} - Chapter {ch_num}.opus",
+                        "source_part": part_num,
+                        "duration_sec": h_dur,
+                        "_local_opus": local_b_cache,
+                    }
+                    deferred_boundary_meta[ch_num] = {
+                        "ch_num": ch_num,
+                        "ch_title": r.get("title"),
+                        "ch_data": chapters.get(ch_num),
+                        "opus_path": local_b_cache,
+                        "source_part": part_num,
+                        "raw_name": raw_name,
+                    }
+                    print(
+                        f"  [⧗] Held Part {part_num:03d} trailing boundary Chapter {ch_num} ({h_dur:.1f}s) locally to stitch with next part.",
+                        flush=True,
+                    )
+                    continue
 
                 stitched_opus = None
                 if not force_existing and ch_num in single_covered_ch_set:
@@ -1776,6 +1943,7 @@ def reconstruct_novel(
                             raise RuntimeError(f"Failed stitching split Chapter {ch_num}")
                         temp_opus_files.append(stitched_out)
                         stitched_opus = stitched_out
+                        deferred_boundary_meta.pop(ch_num, None)
                         print(
                             f"  [⇄] Stitched split Chapter {ch_num}: "
                             f"{'prev' if head_is_prev else 'cur'}({prev_exact_dur:.1f}s) + {'cur' if head_is_prev else 'prev'}({cur_exact_dur:.1f}s)",
@@ -1800,9 +1968,11 @@ def reconstruct_novel(
                     whisper_segments=w_segs,
                     raw_run=r,
                     source_part=part_num,
+                    is_stitched=bool(stitched_opus),
                     bitrate=64,
                     err_label=f"{raw_name} Chapter {ch_num}",
                 )
+                deferred_boundary_meta.pop(ch_num, None)
                 temp_opus_files.append(bundle["audio_path"])
                 part_bundles.append(bundle)
 
@@ -1822,6 +1992,7 @@ def reconstruct_novel(
                 }
             part_summary["chapters_split"] = True
             part_summary["chapter_files_generated"] = len(part_bundles)
+            part_summary["uploaded_chapters"] = [int(b["chapter_range"]) for b in part_bundles if str(b.get("chapter_range", "")).isdigit()]
         else:
             clean_runs = []
             for r in runs:
@@ -1905,6 +2076,53 @@ def reconstruct_novel(
             except Exception:
                 pass
         _flush_outputs()
+
+    # Safety net: if any trailing boundary fragment was held locally but not consumed by a subsequent part, upload it cleanly
+    if upload_hf and not audit_only and deferred_boundary_meta:
+        leftover_bundles = []
+        for ch_n, dm in sorted(deferred_boundary_meta.items()):
+            if os.path.exists(dm["opus_path"]):
+                leftover_bundles.append(_build_complete_chapter_bundle(
+                    novel_name=novel_name,
+                    author=info.get("author", ""),
+                    ch_num=ch_n,
+                    ch_title=dm.get("ch_title"),
+                    ch_data=dm.get("ch_data"),
+                    out_dir=os.path.join(boundary_cache_dir, f"fallback_{ch_n}"),
+                    opus_path=dm["opus_path"],
+                    source_part=dm.get("source_part"),
+                    bitrate=64,
+                    err_label=f"{dm.get('raw_name', '')} Chapter {ch_n}",
+                ))
+        if leftover_bundles:
+            if len(leftover_bundles) == 1:
+                b0 = leftover_bundles[0]
+                res_map = upload_bundle_to_hf(
+                    audio_path=b0["audio_path"],
+                    cover_path=b0["cover_path"],
+                    subtitles_path=b0["subtitles_path"],
+                    timeline_path=b0["timeline_path"],
+                    srt_path=b0["srt_path"],
+                    lrc_path=b0["lrc_path"],
+                    repo_id=repo_id,
+                    token=token,
+                    path_in_repo=novel_name,
+                    series_title=novel_name,
+                    chapter_range=b0["chapter_range"],
+                    package_as_zip=False,
+                    defer_index=defer_index,
+                    extra_meta=b0.get("extra_meta"),
+                )
+                collected_hf_records.extend(res_map.get("all", []))
+            else:
+                collected_hf_records.extend(upload_bundles_batch_to_hf(
+                    bundles=leftover_bundles,
+                    repo_id=repo_id,
+                    token=token,
+                    path_in_repo=novel_name,
+                    series_title=novel_name,
+                    defer_index=defer_index,
+                ))
 
     _flush_outputs()
     return audit_report
@@ -2211,6 +2429,8 @@ if __name__ == "__main__":
     parser.add_argument("--repo", default=os.getenv("HF_REPO", "ausable14/DB"))
     parser.add_argument("--chapters-zip", help="Optional local path or URL to chapter text ZIP")
     parser.add_argument("--parts", help="Optional comma/range filter of part numbers (e.g. '1-10' or '19,20')")
+    parser.add_argument("--chapters", help="Optional comma/range filter of chapter numbers to generate/upload (e.g. '1-100')")
+    parser.add_argument("--max-chapters", type=int, default=None, help="Maximum uncovered chapters to generate/upload in this run (e.g. 100)")
     parser.add_argument("--whisper-model", default="tiny.en")
     parser.add_argument("--silence-threshold", type=float, default=6.0)
     parser.add_argument("--audit-only", action="store_true")
@@ -2225,6 +2445,7 @@ if __name__ == "__main__":
     parser.add_argument("--split-chapters", action="store_true", dest="split_chapters", default=True, help="Split aligned audiobooks into individual chapter-by-chapter releases (default)")
     parser.add_argument("--merged", action="store_false", dest="split_chapters", help="Upload a single multi-chapter compilation per part instead of splitting per chapter")
     parser.add_argument("--from-audit", action="append", help="Precomputed audit JSON file(s) or directory to reuse chapter_timeline & excluded_spans without re-running Whisper")
+    parser.add_argument("--require-cached-audit", action="store_true", help="Skip any part lacking a cached timeline instead of running Whisper")
     args = parser.parse_args()
 
     ch_zip = args.chapters_zip
@@ -2285,5 +2506,8 @@ if __name__ == "__main__":
         audit_out_path=args.audit_out,
         split_chapters=args.split_chapters,
         from_audit=args.from_audit,
+        chapters_filter=args.chapters,
+        max_chapters=args.max_chapters,
+        require_cached_audit=args.require_cached_audit,
     )
     print(json.dumps(report, indent=2, ensure_ascii=False))

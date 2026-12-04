@@ -16,6 +16,19 @@ on:
         description: 'Optional part range override (e.g. 19-24). Leave blank for full parallel matrix.'
         required: false
         default: ''
+      chapters:
+        description: 'Optional chapter range filter (e.g. 1-100)'
+        required: false
+        default: ''
+      max_chapters:
+        description: 'Optional max uncovered chapters per run (e.g. 100)'
+        required: false
+        default: ''
+      require_cached_audit:
+        description: 'Skip uncached parts without invoking Whisper (uses cached audit JSON)'
+        required: false
+        type: boolean
+        default: false
       whisper_model:
         description: 'Whisper model (tiny.en | base.en)'
         required: false
@@ -77,6 +90,8 @@ jobs:
           import json, os
           novel = "${{ github.event.inputs.novel || 'both' }}"
           parts_override = "${{ github.event.inputs.parts || '' }}".strip()
+          chapters_override = "${{ github.event.inputs.chapters || '' }}".strip()
+          max_chapters_override = "${{ github.event.inputs.max_chapters || '' }}".strip()
           use_kaggle = "${{ github.event.inputs.use_kaggle_gpu || 'true' }}" != "false"
           slices = []
           novels = ["Shadow Slave", "Lord of the Mysteries"] if novel == "both" else [novel]
@@ -85,6 +100,9 @@ jobs:
           elif parts_override:
               for idx, n in enumerate(novels, start=1):
                   slices.append({"runner_id": idx, "novel": n, "parts": parts_override, "slug": f"{n.lower().replace(' ', '-')}-{parts_override}"})
+          elif chapters_override or max_chapters_override:
+              for idx, n in enumerate(novels, start=1):
+                  slices.append({"runner_id": idx, "novel": n, "parts": "", "slug": f"{n.lower().replace(' ', '-')}-batch"})
           elif novel == "Shadow Slave":
               ss_parts = ["19-34", "35-50"] if use_kaggle else ["19-26", "27-34", "35-42", "43-50"]
               for idx, p in enumerate(ss_parts, start=1):
@@ -124,18 +142,24 @@ jobs:
           cache: 'pip'
 
       - name: Install Kaggle CLI (GPU Dispatch)
-        if: ${{ github.event.inputs.use_kaggle_gpu != 'false' }}
+        if: ${{ github.event.inputs.use_kaggle_gpu != 'false' && github.event.inputs.require_cached_audit != 'true' }}
         run: pip install --upgrade kaggle requests six
 
+      - name: Install FFmpeg & WebP (Cached Audit CPU Mode, No Whisper)
+        if: ${{ github.event.inputs.require_cached_audit == 'true' }}
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core libwebp-dev
+          pip install -r requirements.txt
+
       - name: Install FFmpeg, WebP & Whisper Dependencies (CPU Fallback)
-        if: ${{ github.event.inputs.use_kaggle_gpu == 'false' }}
+        if: ${{ github.event.inputs.use_kaggle_gpu == 'false' && github.event.inputs.require_cached_audit != 'true' }}
         run: |
           sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core libwebp-dev
           pip install -r requirements.txt
           pip install --upgrade "faster-whisper>=1.0.3" "av>=12.0.0" numpy
 
       - name: Run Reconstruction on Kaggle Tesla T4 GPU (${{ matrix.slice.slug }})
-        if: ${{ github.event.inputs.use_kaggle_gpu != 'false' }}
+        if: ${{ github.event.inputs.use_kaggle_gpu != 'false' && github.event.inputs.require_cached_audit != 'true' }}
         env:
           KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
           KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME || 'mlitus' }}
@@ -171,7 +195,7 @@ jobs:
           ls -lh artifacts_out/
 
       - name: Run Audiobook Reconstruction & Alignment Audit (${{ matrix.slice.slug }})
-        if: ${{ github.event.inputs.use_kaggle_gpu == 'false' }}
+        if: ${{ github.event.inputs.use_kaggle_gpu == 'false' || github.event.inputs.require_cached_audit == 'true' }}
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           GH_PAT: ${{ secrets.GH_PAT }}
@@ -189,6 +213,15 @@ jobs:
           if [ "${{ github.event.inputs.split_chapters }}" = "false" ]; then
             CMD="$CMD --merged"
           fi
+          if [ -n "${{ github.event.inputs.chapters }}" ]; then
+            CMD="$CMD --chapters \"${{ github.event.inputs.chapters }}\""
+          fi
+          if [ -n "${{ github.event.inputs.max_chapters }}" ]; then
+            CMD="$CMD --max-chapters \"${{ github.event.inputs.max_chapters }}\""
+          fi
+          if [ "${{ github.event.inputs.require_cached_audit }}" = "true" ]; then
+            CMD="$CMD --require-cached-audit"
+          fi
           if [ "${{ matrix.slice.novel }}" = "Lord of the Mysteries" ] && [ -f "audits/lotm_precomputed.json" ]; then
             CMD="$CMD --from-audit audits/lotm_precomputed.json"
           fi
@@ -203,7 +236,7 @@ jobs:
 
   finalize-index-and-sync:
     needs: [plan-slices, reconstruct]
-    if: ${{ !cancelled() && (needs.reconstruct.result == 'success' || needs.reconstruct.result == 'skipped') && github.event.inputs.audit_only != 'true' && (github.event.inputs.use_kaggle_gpu == 'false' || github.event.inputs.wait_for_kaggle == 'true' || github.event.inputs.attach_kaggle == 'true') }}
+    if: ${{ !cancelled() && (needs.reconstruct.result == 'success' || needs.reconstruct.result == 'skipped') && github.event.inputs.audit_only != 'true' && (github.event.inputs.use_kaggle_gpu == 'false' || github.event.inputs.require_cached_audit == 'true' || github.event.inputs.wait_for_kaggle == 'true' || github.event.inputs.attach_kaggle == 'true') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
