@@ -1057,6 +1057,7 @@ def main():
             chapters_per_batch = len(files_to_process)
 
         batches = group_chapters_smartly(files_to_process, base_size=chapters_per_batch, exact=False)
+        use_zip_batch = bool(use_zip_batch and len(files_to_process) > 1)
         print(f"[i] Formed {len(batches)} audio batch(es): {[len(b) for b in batches]} chapters per batch -> {upload_target.upper()}", flush=True)
 
         if chapters_per_batch == 1 and len(batches) > 1 and all(len(b) == 1 for b in batches):
@@ -1135,7 +1136,7 @@ def main():
             runner_id=runner_id,
             batch_label=batch_label,
             force_tts=args.force_tts,
-            package_zip=args.package_zip or use_zip_batch,
+            package_zip=args.package_zip,
             gen_flags=gen_flags,
         )
 

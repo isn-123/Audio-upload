@@ -1074,6 +1074,7 @@ def upload_bundle_to_hf(
     extra_files: list = None,
     defer_index: bool = False,
     extra_meta: dict = None,
+    upload_telegram: bool = False,
 ) -> dict:
     """
     Uploads the complete audio release bundle to Hugging Face dataset repo in a single
@@ -1164,6 +1165,7 @@ def upload_bundle_to_hf(
             repo_type=repo_type,
             series_title=series_title,
             defer_index=defer_index,
+            upload_telegram=upload_telegram,
         )
         z0 = z_recs[0] if z_recs else {}
         return {"chapter_zip": z0, "all": z_recs}
@@ -1418,6 +1420,199 @@ def purge_novel_chapters_on_hf(
     return {"novel": folder, "kept_records": len(kept_records), "deleted_files": len(delete_paths), "commits": commits}
 
 
+def _normalize_asset_stem(name: str) -> str:
+    base = re.sub(
+        r"(_subtitles\.(?:srt|lrc|json)|_(?:cover|thumb)\.(?:jpg|jpeg|png|webp)|_timeline\.(?:json|txt)|_chapters\.json|\.info\.json|\.(?:opus|mp3|m4a|m4b|ogg|srt|lrc|json|jpg|jpeg|png|webp))$",
+        "",
+        name or "",
+        flags=re.I,
+    )
+    return base.strip().lower()
+
+
+def _infer_record_chapter(rec: dict) -> int | None:
+    chs = rec.get("chapters")
+    if isinstance(chs, list) and len(chs) == 1:
+        return int(chs[0])
+    m = re.search(r"Chapter\s*0*(\d+)", str(rec.get("original_name") or ""), re.I)
+    return int(m.group(1)) if m else None
+
+
+def _collect_longform_covered_chapters(records: list[dict]) -> set[int]:
+    """Returns all chapter numbers already covered by chapter_zip or multi-chapter compilations."""
+    covered = set()
+    for r in records:
+        if not isinstance(r, dict):
+            continue
+        role = str(r.get("role") or "").lower()
+        orig = str(r.get("original_name") or "")
+        chs = r.get("chapters") if isinstance(r.get("chapters"), list) else []
+        if role == "chapter_zip":
+            covered.update(int(c) for c in chs if str(c).isdigit())
+            for e in r.get("entries") or []:
+                if isinstance(e, dict) and e.get("chapter") is not None:
+                    covered.add(int(e["chapter"]))
+            continue
+        if role in ("chapter_audio", "audio") or orig.lower().endswith((".opus", ".mp3", ".m4a", ".m4b")):
+            m_rng = re.search(r"Chapters?\s*0*(\d+)\s*[-–—]\s*0*(\d+)", orig, re.I)
+            if len(chs) > 1:
+                covered.update(int(c) for c in chs if str(c).isdigit())
+            if m_rng:
+                a, b = int(m_rng.group(1)), int(m_rng.group(2))
+                covered.update(range(min(a, b), max(a, b) + 1))
+    return covered
+
+
+def prune_redundant_single_chapters_on_hf(
+    novel_name: str,
+    repo_id: str = None,
+    token: str = None,
+    repo_type: str = "dataset",
+    uploaded_date: str = None,
+    dry_run: bool = False,
+    max_deletes_per_commit: int = 250,
+) -> dict:
+    """
+    Deletes standalone single-chapter HF records (and their `.opus` / `_cover` / `_srt` / `_lrc` /
+    `_subtitles.json` / `_timeline.json` blobs) whose chapters are already covered by multi-chapter
+    long-form releases or `chapter_zip` archives, while preserving non-overlapping daily singles
+    and series covers.
+    """
+    token = token or os.getenv("HF_TOKEN")
+    repo_id = repo_id or os.getenv("HF_REPO", "ausable14/DB")
+    folder = (novel_name or "").strip().strip("/")
+    if not folder:
+        raise ValueError("novel_name must be a non-empty folder name.")
+    if not token:
+        raise ValueError("HF_TOKEN is required.")
+    if HfApi is None:
+        raise ImportError("huggingface_hub package is not installed.")
+
+    api = HfApi(token=token)
+    db_filename = f"{folder}/db.json"
+    db_local = _hf_call_with_backoff(
+        hf_hub_download, repo_id=repo_id, filename=db_filename, repo_type=repo_type, token=token, force_download=True, label="HF dl db.json"
+    )
+    with open(db_local, "r", encoding="utf-8") as f:
+        existing_records = json.load(f)
+    if not isinstance(existing_records, list):
+        existing_records = []
+
+    longform_chs = _collect_longform_covered_chapters(existing_records)
+    date_prefix = (uploaded_date or "").strip()
+
+    drop_stems = set()
+    drop_record_ids = set()
+    dropped_audio_chs = set()
+    for idx, r in enumerate(existing_records):
+        if not isinstance(r, dict):
+            continue
+        role = str(r.get("role") or "").lower()
+        if role in ("series_cover", "series_poster", "chapter_zip"):
+            continue
+        orig = str(r.get("original_name") or "")
+        is_audio = role in ("chapter_audio", "audio") or orig.lower().endswith((".opus", ".mp3", ".m4a", ".m4b"))
+        if not is_audio:
+            continue
+        chs = r.get("chapters") if isinstance(r.get("chapters"), list) else []
+        if len(chs) > 1 or re.search(r"Chapters?\s*0*(\d+)\s*[-–—]\s*0*(\d+)", orig, re.I):
+            continue
+        ch_num = _infer_record_chapter(r)
+        if ch_num is None or ch_num not in longform_chs:
+            continue
+        if date_prefix and not str(r.get("uploaded_at") or "").startswith(date_prefix):
+            continue
+        drop_record_ids.add(idx)
+        dropped_audio_chs.add(ch_num)
+        st = _normalize_asset_stem(orig)
+        if st:
+            drop_stems.add(st)
+
+    for idx, r in enumerate(existing_records):
+        if idx in drop_record_ids or not isinstance(r, dict):
+            continue
+        role = str(r.get("role") or "").lower()
+        if role in ("series_cover", "series_poster", "chapter_zip"):
+            continue
+        orig = str(r.get("original_name") or "")
+        st = _normalize_asset_stem(orig)
+        if not st or st not in drop_stems:
+            continue
+        if date_prefix and r.get("uploaded_at") and not str(r.get("uploaded_at")).startswith(date_prefix):
+            continue
+        drop_record_ids.add(idx)
+
+    kept_records = [r for idx, r in enumerate(existing_records) if idx not in drop_record_ids]
+    still_referenced = {r.get("path") for r in kept_records if isinstance(r, dict) and r.get("path")}
+    delete_paths = sorted(
+        {
+            r.get("path")
+            for idx, r in enumerate(existing_records)
+            if idx in drop_record_ids and isinstance(r, dict) and r.get("path") and r["path"] not in still_referenced
+        }
+    )
+
+    result = {
+        "novel": folder,
+        "dropped_chapters": sorted(dropped_audio_chs),
+        "removed_records": len(drop_record_ids),
+        "kept_records": len(kept_records),
+        "deleted_files": len(delete_paths),
+        "dry_run": bool(dry_run),
+    }
+    if dry_run or not drop_record_ids:
+        return result
+
+    tmp_dir = tempfile.mkdtemp(prefix="prune_hf_")
+    try:
+        db_tmp = os.path.join(tmp_dir, "db.json")
+        html_tmp = os.path.join(tmp_dir, "index.html")
+        manifest_tmp = os.path.join(tmp_dir, "manifest.json")
+        with open(db_tmp, "w", encoding="utf-8") as f:
+            json.dump(kept_records, f, indent=2, ensure_ascii=False)
+        with open(html_tmp, "w", encoding="utf-8") as f:
+            f.write(HTML_FRONTEND_TEMPLATE)
+
+        try:
+            m_local = _hf_call_with_backoff(
+                hf_hub_download, repo_id=repo_id, filename="manifest.json", repo_type=repo_type, token=token, force_download=True, label="HF dl manifest"
+            )
+            with open(m_local, "r", encoding="utf-8") as mf:
+                m_data = json.load(mf)
+            novels_list = m_data.get("novels", []) if isinstance(m_data, dict) else []
+        except Exception:
+            novels_list = []
+        if folder not in novels_list:
+            novels_list.append(folder)
+        with open(manifest_tmp, "w", encoding="utf-8") as mf:
+            json.dump({"novels": novels_list, "updated_at": _utc_iso()}, mf, indent=2)
+
+        idx_ops = [
+            CommitOperationAdd(path_in_repo=db_filename, path_or_fileobj=db_tmp),
+            CommitOperationAdd(path_in_repo=f"{folder}/index.html", path_or_fileobj=html_tmp),
+            CommitOperationAdd(path_in_repo="manifest.json", path_or_fileobj=manifest_tmp),
+        ]
+        _hf_commit_operations(
+            api, repo_id, repo_type, idx_ops,
+            f"Prune {len(dropped_audio_chs)} redundant single chapter(s) from {folder}",
+        )
+
+        chunk_sz = max(1, int(max_deletes_per_commit))
+        if delete_paths:
+            if CommitOperationDelete is not None and callable(getattr(api, "create_commit", None)):
+                for i in range(0, len(delete_paths), chunk_sz):
+                    sub = delete_paths[i : i + chunk_sz]
+                    ops = [CommitOperationDelete(path_in_repo=p) for p in sub]
+                    _hf_commit_operations(api, repo_id, repo_type, ops, f"Delete {len(sub)} redundant single-chapter blob(s) in {folder}")
+            else:
+                for p in delete_paths:
+                    _hf_call_with_backoff(api.delete_file, path_in_repo=p, repo_id=repo_id, repo_type=repo_type, label=f"HF del {os.path.basename(p)}")
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    return result
+
+
 def repackage_novel_chapters_on_hf(
     novel_name: str,
     chapters_per_zip: int = 50,
@@ -1466,16 +1661,8 @@ def repackage_novel_chapters_on_hf(
     if not isinstance(existing_records, list):
         existing_records = []
 
-    def _stem_of(name: str) -> str:
-        base = re.sub(r"(_subtitles\.(?:srt|lrc|json)|_cover\.(?:jpg|jpeg|png|webp)|_timeline\.json|\.(?:opus|mp3|m4a|m4b|ogg|srt|lrc|json|jpg|jpeg|png|webp))$", "", name or "", flags=re.I)
-        return base.strip().lower()
-
-    def _ch_of(rec: dict) -> int | None:
-        chs = rec.get("chapters")
-        if isinstance(chs, list) and len(chs) == 1:
-            return int(chs[0])
-        m = re.search(r"Chapter\s*0*(\d+)", str(rec.get("original_name") or ""), re.I)
-        return int(m.group(1)) if m else None
+    _stem_of = _normalize_asset_stem
+    _ch_of = _infer_record_chapter
 
     by_stem = {}
     by_ch = {}
@@ -1650,6 +1837,9 @@ if __name__ == "__main__":
     parser.add_argument("--folder", default=os.getenv("HF_FOLDER", ""), help="Folder path inside repo")
     parser.add_argument("--purge-chapters", metavar="NOVEL", help="Delete all uploaded chapter blobs and chapter records inside NOVEL/ on HF while keeping series cover/poster")
     parser.add_argument("--repackage-zips", metavar="NOVEL", help="Repackage individual HF chapter files into bundled ZIP_STORED archives")
+    parser.add_argument("--prune-single-duplicates", metavar="NOVEL", help="Delete standalone single-chapter files already covered by long-form multi-chapter releases")
+    parser.add_argument("--uploaded-on", help="Optional UTC YYYY-MM-DD prefix filter for --prune-single-duplicates (e.g. 2026-12-04)")
+    parser.add_argument("--dry-run", action="store_true", help="Inspect matches without modifying Hugging Face")
     parser.add_argument("--chapters-per-zip", type=int, default=50, help="Chapters per bundled ZIP archive (default: 50)")
     parser.add_argument("--chapters", help="Optional chapter filter for --repackage-zips (e.g. 1-200)")
     parser.add_argument("--upload-telegram", action="store_true", help="Also upload created ZIP bundle(s) to Telegram")
@@ -1657,6 +1847,14 @@ if __name__ == "__main__":
 
     if args.purge_chapters:
         res = purge_novel_chapters_on_hf(args.purge_chapters, repo_id=args.repo)
+        print(json.dumps(res, indent=2))
+    elif args.prune_single_duplicates:
+        res = prune_redundant_single_chapters_on_hf(
+            args.prune_single_duplicates,
+            repo_id=args.repo,
+            uploaded_date=args.uploaded_on,
+            dry_run=args.dry_run,
+        )
         print(json.dumps(res, indent=2))
     elif args.repackage_zips:
         res = repackage_novel_chapters_on_hf(

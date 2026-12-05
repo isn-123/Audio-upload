@@ -2481,6 +2481,287 @@ class TestZipBundlingAndRepackaging(unittest.TestCase):
             self.assertTrue(zip_upload_calls[0]["upload_telegram"])
             self.assertEqual(len(moved_files), 3)
 
+    def test_prune_redundant_single_chapters_on_hf_keeps_longform_and_daily_singles(self):
+        import hf_uploader as hfu
+
+        with tempfile.TemporaryDirectory() as tmp:
+            old_records = [
+                {"id": "cov_s", "role": "series_cover", "original_name": "cover.webp", "path": "Shadow Slave/cover_s.dat"},
+                {"id": "pos_s", "role": "series_poster", "original_name": "poster.webp", "path": "Shadow Slave/poster_s.dat"},
+                {
+                    "id": "lf_1101",
+                    "role": "chapter_audio",
+                    "original_name": "Shadow Slave - Chapters 1101-1130.opus",
+                    "path": "Shadow Slave/lf_1101.dat",
+                    "chapters": list(range(1101, 1131)),
+                    "uploaded_at": "2026-12-04T03:51:55.782657Z",
+                },
+                {
+                    "id": "lf_1691",
+                    "role": "chapter_audio",
+                    "original_name": "Shadow Slave - Chapters 1691-1760.opus",
+                    "path": "Shadow Slave/lf_1691.dat",
+                    "chapters": list(range(1691, 1761)),
+                    "uploaded_at": "2026-11-30T10:00:00Z",
+                },
+                {
+                    "id": "daily_3261",
+                    "role": "chapter_audio",
+                    "original_name": "Shadow Slave - Chapter 3261 - Good Tea.opus",
+                    "path": "Shadow Slave/daily_3261.dat",
+                    "chapters": [3261],
+                    "uploaded_at": "2026-12-04T12:52:17.227633Z",
+                },
+                {
+                    "id": "daily_3261_cov",
+                    "role": "thumbnail",
+                    "original_name": "Shadow Slave - Chapter 3261 - Good Tea_cover.webp",
+                    "path": "Shadow Slave/daily_3261_cov.dat",
+                    "chapters": [3261],
+                    "uploaded_at": "2026-12-04T12:52:17.227633Z",
+                },
+            ]
+            for ch in (1724, 1725):
+                stem = f"Shadow Slave - Chapter {ch} - Dup {ch}"
+                companions = [
+                    ("chapter_audio", f"{stem}.opus", [ch]),
+                    ("cover", f"{stem}_cover.webp", None),
+                    ("srt", f"{stem}_subtitles.srt", None),
+                    ("lrc", f"{stem}_subtitles.lrc", None),
+                    ("subtitles", f"{stem}_subtitles.json", None),
+                    ("timeline", f"{stem}_timeline.json", None),
+                ]
+                for role, fname, chs in companions:
+                    old_records.append({
+                        "id": f"dup_{ch}_{role}",
+                        "role": role,
+                        "original_name": fname,
+                        "path": f"Shadow Slave/dup_{ch}_{role}.dat",
+                        "chapters": chs,
+                        "uploaded_at": "2026-12-04T18:20:00Z",
+                    })
+
+            db_path = os.path.join(tmp, "db.json")
+            with open(db_path, "w", encoding="utf-8") as f:
+                json.dump(old_records, f)
+
+            uploaded_blobs = {}
+            commits = []
+
+            class FakeApi:
+                def __init__(self, token=None):
+                    pass
+                def list_repo_files(self, **kw):
+                    return ["Shadow Slave/db.json", *[r["path"] for r in old_records]]
+                def create_commit(self, **kw):
+                    ops = kw["operations"]
+                    commits.append(ops)
+                    for op in ops:
+                        if op[0] == "add":
+                            src = op[2]
+                            if isinstance(src, str) and os.path.exists(src):
+                                with open(src, "rb") as sf:
+                                    uploaded_blobs[op[1]] = sf.read()
+                    return True
+
+            with patch.dict(os.environ, {"HF_TOKEN": "hf_dummy"}), \
+                 patch.object(hfu, "HfApi", FakeApi), \
+                 patch.object(hfu, "hf_hub_download", return_value=db_path), \
+                 patch.object(hfu, "CommitOperationAdd", lambda path_in_repo, path_or_fileobj: ("add", path_in_repo, path_or_fileobj)), \
+                 patch.object(hfu, "CommitOperationDelete", lambda path_in_repo: ("del", path_in_repo)):
+                res = hfu.prune_redundant_single_chapters_on_hf(
+                    novel_name="Shadow Slave",
+                    uploaded_date="2026-12-04",
+                )
+
+            self.assertEqual(res["dropped_chapters"], [1724, 1725])
+            self.assertEqual(res["removed_records"], 12)
+            self.assertEqual(res["kept_records"], 6)
+            self.assertEqual(res["deleted_files"], 12)
+            self.assertFalse(res["dry_run"])
+
+            final_db = json.loads(uploaded_blobs["Shadow Slave/db.json"].decode("utf-8"))
+            self.assertEqual(len(final_db), 6)
+            kept_names = {r["original_name"] for r in final_db}
+            self.assertIn("Shadow Slave - Chapters 1101-1130.opus", kept_names)
+            self.assertIn("Shadow Slave - Chapters 1691-1760.opus", kept_names)
+            self.assertIn("Shadow Slave - Chapter 3261 - Good Tea.opus", kept_names)
+            self.assertIn("cover.webp", kept_names)
+            self.assertIn("poster.webp", kept_names)
+            deleted_paths = sorted(op[1] for ops in commits for op in ops if op[0] == "del")
+            self.assertEqual(len(deleted_paths), 12)
+            self.assertTrue(all("dup_172" in p for p in deleted_paths))
+
+    def test_reconstruct_novel_skips_longform_covered_chapters_without_force(self):
+        import reconstruct_audiobooks as ra
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_chapters = {
+                1691: {"number": 1691, "title": "Ch1691", "text": "One."},
+                1692: {"number": 1692, "title": "Ch1692", "text": "Two."},
+            }
+            fake_discovered = {
+                "audio_items": [
+                    {"audio_item": {"name": "001 - Shadow Slave Chapters 1691-1692.mp3", "id": "p1"}},
+                ]
+            }
+            audit_json = os.path.join(tmp, "audit.json")
+            with open(audit_json, "w", encoding="utf-8") as f:
+                json.dump({
+                    "novel": "Shadow Slave",
+                    "processed_parts": [
+                        {
+                            "part": 1,
+                            "excluded_spans": [],
+                            "chapter_timeline": [
+                                {"chapter": 1691, "title": "Chapter 1691: Ch1691", "start": 0.0, "end": 180.0},
+                                {"chapter": 1692, "title": "Chapter 1692: Ch1692", "start": 180.0, "end": 360.0},
+                            ],
+                        },
+                    ],
+                }, f)
+
+            hf_records = [
+                {
+                    "role": "chapter_audio",
+                    "original_name": "Shadow Slave - Chapters 1691-1760.opus",
+                    "chapters": list(range(1691, 1761)),
+                },
+                {"role": "series_cover"},
+                {"role": "series_poster"},
+            ]
+
+            with patch.dict(os.environ, {"HF_TOKEN": "hf_dummy"}), \
+                 patch.object(ra, "load_all_novel_chapters", return_value=(fake_chapters, fake_discovered)), \
+                 patch.object(ra, "ensure_novel_assets", return_value={}), \
+                 patch.object(ra, "ensure_novel_font", return_value=None), \
+                 patch.object(ra, "fetch_hf_db_records", return_value=hf_records), \
+                 patch.object(ra, "_stream_download_with_retry") as mock_dl, \
+                 patch.object(ra, "upload_bundles_batch_to_hf") as mock_batch, \
+                 patch.object(ra, "upload_bundle_to_hf") as mock_single:
+                ra.reconstruct_novel(
+                    novel_name="Shadow Slave",
+                    work_dir=os.path.join(tmp, "work"),
+                    from_audit=audit_json,
+                    require_cached_audit=True,
+                    chapters_per_zip=50,
+                    upload_telegram=True,
+                )
+
+            mock_dl.assert_not_called()
+            mock_batch.assert_not_called()
+            mock_single.assert_not_called()
+
+    def test_reconstruct_novel_solo_single_chapter_uploads_directly_without_zip(self):
+        import reconstruct_audiobooks as ra
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_chapters = {1: {"number": 1, "title": "Ch1", "text": "Only one."}}
+            fake_discovered = {
+                "audio_items": [
+                    {"audio_item": {"name": "001 - Shadow Slave Chapter 1.mp3", "id": "p1"}},
+                ]
+            }
+            audit_json = os.path.join(tmp, "audit.json")
+            with open(audit_json, "w", encoding="utf-8") as f:
+                json.dump({
+                    "novel": "Shadow Slave",
+                    "processed_parts": [
+                        {
+                            "part": 1,
+                            "excluded_spans": [],
+                            "chapter_timeline": [{"chapter": 1, "title": "Chapter 1: Ch1", "start": 0.0, "end": 180.0}],
+                        },
+                    ],
+                }, f)
+
+            batch_calls = []
+            single_calls = []
+            tg_single_calls = []
+
+            def fake_dl(_info, out_path, **_kw):
+                with open(out_path, "wb") as f:
+                    f.write(b"ID3")
+
+            def fake_reencode(_src, _keep, out_opus, **_kw):
+                with open(out_opus, "wb") as f:
+                    f.write(b"OggS" + b"\x00" * 32)
+                return True
+
+            def fake_thumb(**kw):
+                with open(kw["output_path"], "wb") as f:
+                    f.write(b"RIFF\x00\x00\x00\x00WEBPVP8 ")
+                return True
+
+            with patch.dict(os.environ, {"HF_TOKEN": "hf_dummy"}), \
+                 patch.object(ra, "load_all_novel_chapters", return_value=(fake_chapters, fake_discovered)), \
+                 patch.object(ra, "ensure_novel_assets", return_value={}), \
+                 patch.object(ra, "ensure_novel_font", return_value=None), \
+                 patch.object(ra, "fetch_hf_db_records", return_value=[{"role": "series_cover"}, {"role": "series_poster"}]), \
+                 patch.object(ra, "_stream_download_with_retry", side_effect=fake_dl), \
+                 patch.object(ra, "get_audio_duration", return_value=180.0), \
+                 patch.object(ra, "_reencode_keep_intervals_to_opus", side_effect=fake_reencode), \
+                 patch.object(ra, "generate_chapter_thumbnail", side_effect=fake_thumb), \
+                 patch.object(ra, "embed_chapters_into_audio", return_value=True), \
+                 patch.object(ra, "embed_cover_in_audio", return_value=True), \
+                 patch.object(ra, "upload_bundles_batch_to_hf", side_effect=lambda **kw: batch_calls.append(kw) or []), \
+                 patch.object(ra, "upload_bundle_to_hf", side_effect=lambda **kw: single_calls.append((kw["chapter_range"], kw.get("package_as_zip"), kw.get("upload_telegram"))) or {"all": [{"role": "chapter_audio"}]}), \
+                 patch("telegram_uploader.send_audio_bundle", side_effect=lambda **kw: tg_single_calls.append(kw) or True):
+                ra.reconstruct_novel(
+                    novel_name="Shadow Slave",
+                    work_dir=os.path.join(tmp, "work"),
+                    from_audit=audit_json,
+                    require_cached_audit=True,
+                    chapters_per_zip=50,
+                    upload_telegram=True,
+                )
+
+            self.assertEqual(batch_calls, [])
+            self.assertEqual(single_calls, [("1", False, None)])
+            self.assertEqual(len(tg_single_calls), 1)
+
+    def test_generate_and_upload_solo_single_chapter_vs_multi_chapter_zip(self):
+        import generate_and_upload as gau
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ch_dir = os.path.join(tmp, "chapters")
+            os.makedirs(ch_dir, exist_ok=True)
+            with open(os.path.join(ch_dir, "My Novel - Chapter 1.txt"), "w", encoding="utf-8") as f:
+                f.write("Solo chapter body.")
+
+            def fake_synth(input_file, *_args, **_kw):
+                base = os.path.splitext(input_file)[0]
+                ap = f"{base}.opus"
+                with open(ap, "wb") as f:
+                    f.write(b"OggS" + os.path.basename(input_file).encode())
+                return ap
+
+            def fake_cov(**kw):
+                with open(kw["output_jpg_path"], "wb") as f:
+                    f.write(b"RIFF\x00\x00\x00\x00WEBPVP8 ")
+                return True
+
+            dispatch_calls = []
+            moved_files = []
+
+            with patch.object(gau, "load_config", return_value={"chapter_by_chapter": True, "chapters_per_zip": 50, "bitrate": 64, "threads": 1, "speed": 1.0, "format": "opus", "cover_format": "webp"}), \
+                 patch.object(gau, "_synthesize_chapter", side_effect=fake_synth), \
+                 patch.object(gau, "generate_cover_image", side_effect=fake_cov), \
+                 patch.object(gau, "get_audio_duration", return_value=42.0), \
+                 patch.object(gau, "prepare_audio_metadata_and_companions", return_value={"srt": None, "lrc": None}), \
+                 patch.object(gau, "notify_job_start", return_value=None), \
+                 patch.object(gau, "notify_progress", return_value=None), \
+                 patch.object(gau, "_resolve_novel_author", return_value="Author"), \
+                 patch.object(gau, "upload_zip_bundles_to_hf") as mock_zip_upload, \
+                 patch.object(gau, "dispatch_upload", side_effect=lambda *a, **kw: dispatch_calls.append((a, kw)) or True), \
+                 patch.object(gau, "_move_to_completed", side_effect=lambda fs: moved_files.extend(fs)), \
+                 patch.object(sys, "argv", ["generate_and_upload.py", "-i", ch_dir, "--upload-target", "hf", "--chapters-per-zip", "50", "--upload-telegram"]):
+                gau.main()
+
+            mock_zip_upload.assert_not_called()
+            self.assertEqual(len(dispatch_calls), 1)
+            self.assertEqual(len(moved_files), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

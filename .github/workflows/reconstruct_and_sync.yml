@@ -76,6 +76,15 @@ on:
         required: false
         type: boolean
         default: false
+      prune_single_duplicates:
+        description: 'Delete redundant single-chapter HF files already covered by long-form releases (use with parts=sync-only)'
+        required: false
+        type: boolean
+        default: false
+      prune_uploaded_date:
+        description: 'Optional UTC date filter (YYYY-MM-DD, e.g. 2026-12-04) when pruning redundant single chapters'
+        required: false
+        default: ''
       chapters_per_zip:
         description: 'Chapters per uncompressed ZIP bundle (default: 50, 0 = loose individual files)'
         required: false
@@ -254,7 +263,7 @@ jobs:
 
   finalize-index-and-sync:
     needs: [plan-slices, reconstruct]
-    if: ${{ !cancelled() && (needs.reconstruct.result == 'success' || needs.reconstruct.result == 'skipped') && github.event.inputs.audit_only != 'true' && (github.event.inputs.use_kaggle_gpu == 'false' || github.event.inputs.require_cached_audit == 'true' || github.event.inputs.wait_for_kaggle == 'true' || github.event.inputs.attach_kaggle == 'true') }}
+    if: ${{ !cancelled() && (needs.reconstruct.result == 'success' || needs.reconstruct.result == 'skipped') && github.event.inputs.audit_only != 'true' && (github.event.inputs.parts == 'sync-only' || github.event.inputs.use_kaggle_gpu == 'false' || github.event.inputs.require_cached_audit == 'true' || github.event.inputs.wait_for_kaggle == 'true' || github.event.inputs.attach_kaggle == 'true') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -307,6 +316,19 @@ jobs:
           HF_REPO: ausable14/DB
         run: |
           python3 -u hf_uploader.py --purge-chapters "${{ github.event.inputs.novel }}"
+
+      - name: Prune Redundant Single-Chapter Duplicates Already in Long-Form (If Requested)
+        if: ${{ github.event.inputs.prune_single_duplicates == 'true' && github.event.inputs.novel != 'both' }}
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_REPO: ausable14/DB
+          PRUNE_DATE: ${{ github.event.inputs.prune_uploaded_date || '' }}
+        run: |
+          CMD=(python3 -u hf_uploader.py --prune-single-duplicates "${{ github.event.inputs.novel }}")
+          if [ -n "$PRUNE_DATE" ]; then
+            CMD+=(--uploaded-on "$PRUNE_DATE")
+          fi
+          "${CMD[@]}"
 
       - name: Upload Series Covers & Merge HF db.json + manifest.json Atomically
         env:

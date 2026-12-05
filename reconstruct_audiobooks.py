@@ -1638,6 +1638,7 @@ def reconstruct_novel(
     pending_zip_bundles: list[dict] = []
     deferred_boundary_meta: dict[int, dict] = {}
     boundary_cache_dir = os.path.join(work_dir, "boundary_cache")
+    flush_state = {"zip_batches": 0}
 
     def _record_hf_results(new_recs: list[dict]):
         for nrec in new_recs:
@@ -1671,7 +1672,7 @@ def reconstruct_novel(
         try:
             if len(chunk_bundles) == 1:
                 b0 = chunk_bundles[0]
-                res_map = upload_bundle_to_hf(
+                single_kw = dict(
                     audio_path=b0["audio_path"],
                     cover_path=b0["cover_path"],
                     subtitles_path=b0["subtitles_path"],
@@ -1687,7 +1688,27 @@ def reconstruct_novel(
                     defer_index=defer_index,
                     extra_meta=b0.get("extra_meta"),
                 )
+                if use_zip and upload_telegram:
+                    single_kw["upload_telegram"] = True
+                res_map = upload_bundle_to_hf(**single_kw)
                 new_recs = res_map.get("all", [])
+                if not use_zip and upload_telegram:
+                    try:
+                        from telegram_uploader import send_audio_bundle
+                        send_audio_bundle(
+                            audio_path=b0["audio_path"],
+                            cover_path=b0.get("cover_path"),
+                            subtitles_path=b0.get("subtitles_path"),
+                            srt_path=b0.get("srt_path"),
+                            lrc_path=b0.get("lrc_path"),
+                            timeline_path=b0.get("timeline_path"),
+                            title=f"{novel_name} - Chapter {b0.get('chapter_range')}",
+                            series_title=novel_name,
+                            chapter_range=str(b0.get("chapter_range") or ""),
+                            try_hf_fallback=False,
+                        )
+                    except Exception as tge:
+                        print(f"  [!] Warning delivering single chapter to Telegram: {tge}", flush=True)
             else:
                 kwargs = dict(
                     bundles=chunk_bundles,
@@ -1701,6 +1722,8 @@ def reconstruct_novel(
                     kwargs["chapters_per_zip"] = eff_cpz
                     kwargs["upload_telegram"] = upload_telegram
                 new_recs = upload_bundles_batch_to_hf(**kwargs)
+            if use_zip:
+                flush_state["zip_batches"] += 1
             _record_hf_results(new_recs)
         finally:
             if use_zip:
@@ -1710,7 +1733,7 @@ def reconstruct_novel(
     if precomputed_audits:
         print(f"[⚡] Loaded cached alignments for {len(precomputed_audits)} part(s): {sorted(precomputed_audits.keys())}", flush=True)
 
-    active_covered = single_covered_ch_set if split_chapters else covered_ch_set
+    active_covered = covered_ch_set
     pending_stitch_chs = set()
     if split_chapters and not force_existing:
         for ch_n, prev_meta in single_ch_meta.items():
@@ -2072,6 +2095,9 @@ def reconstruct_novel(
                     else:
                         print(f"  [→] Chapter {ch_num} already stored cleanly on HF ({prev_exact_dur:.1f}s); skipping.", flush=True)
                         continue
+                elif not force_existing and ch_num in covered_ch_set:
+                    print(f"  [→] Chapter {ch_num} already covered in existing HF release; skipping.", flush=True)
+                    continue
 
                 bundle = _build_complete_chapter_bundle(
                     novel_name=novel_name,
@@ -2194,7 +2220,8 @@ def reconstruct_novel(
         while pending_zip_bundles:
             chunk_bundles = pending_zip_bundles[:eff_cpz]
             pending_zip_bundles = pending_zip_bundles[eff_cpz:]
-            _flush_bundle_chunk(chunk_bundles, use_zip=True)
+            is_solo_single = flush_state["zip_batches"] == 0 and len(chunk_bundles) == 1 and eff_cpz > 1
+            _flush_bundle_chunk(chunk_bundles, use_zip=not is_solo_single)
 
     _flush_outputs()
     return audit_report
