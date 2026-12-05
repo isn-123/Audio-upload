@@ -42,6 +42,7 @@ from audio_utils import (
     generate_lrc_from_subtitles,
     generate_srt_from_subtitles,
     get_audio_duration,
+    load_config,
 )
 from audiobook_generator import clean_display_text, sanitize_filename_component, split_into_sentences
 from cover_generator import generate_chapter_thumbnail, generate_series_assets_bundle
@@ -1257,11 +1258,24 @@ def _download_hf_asset(
 ) -> str:
     os.makedirs(os.path.dirname(os.path.abspath(dest_path)) or ".", exist_ok=True)
     target = str(remote_path_or_url or "").strip()
-    if target.startswith("http"):
-        req_url = urllib.parse.quote(target, safe=":/?&=%")
+    byte_offset = None
+    byte_length = None
+    m_slice = re.search(r"#offset=(\d+)&length=(\d+)$", target)
+    if m_slice:
+        byte_offset = int(m_slice.group(1))
+        byte_length = int(m_slice.group(2))
+        target = target[: m_slice.start()]
+
+    if target.startswith("http") or byte_offset is not None:
+        if target.startswith("http"):
+            req_url = urllib.parse.quote(target, safe=":/?&=%")
+        else:
+            req_url = f"https://huggingface.co/datasets/{repo_id}/resolve/main/{urllib.parse.quote(target, safe='/')}"
         headers = {"User-Agent": "Mozilla/5.0"}
         if token and "huggingface.co" in req_url:
             headers["Authorization"] = f"Bearer {token}"
+        if byte_offset is not None and byte_length is not None and byte_length > 0:
+            headers["Range"] = f"bytes={byte_offset}-{byte_offset + byte_length - 1}"
         req = urllib.request.Request(req_url, headers=headers)
         with urllib.request.urlopen(req, timeout=120) as resp, open(dest_path, "wb") as out:
             shutil.copyfileobj(resp, out, length=1024 * 1024)
@@ -1494,6 +1508,8 @@ def reconstruct_novel(
     chapters_filter: str = None,
     max_chapters: int = None,
     require_cached_audit: bool = False,
+    chapters_per_zip: int = None,
+    upload_telegram: bool = False,
 ) -> dict:
     """
     End-to-end reconstruction & alignment verification for `novel_name`.
@@ -1528,6 +1544,35 @@ def reconstruct_novel(
     single_ch_meta: dict[int, dict] = {}
     for r in existing_records:
         orig_r = str(r.get("original_name", "")).lower()
+        role_r = str(r.get("role", "")).lower()
+        if role_r == "chapter_zip":
+            z_chs = r.get("chapters") or []
+            if isinstance(z_chs, list) and z_chs:
+                covered_ch_set.update(int(c) for c in z_chs)
+                single_covered_ch_set.update(int(c) for c in z_chs)
+            z_entries = r.get("entries") or []
+            for ze in z_entries:
+                if not isinstance(ze, dict):
+                    continue
+                if ze.get("role") in ("chapter_audio", "audio") and ze.get("chapter") is not None:
+                    zc = int(ze["chapter"])
+                    covered_ch_set.add(zc)
+                    single_covered_ch_set.add(zc)
+                    meta_copy = {
+                        "chapters": [zc],
+                        "original_name": ze.get("original_name") or orig_r,
+                        "path": f"{r.get('path', '')}#offset={ze.get('offset')}&length={ze.get('length')}" if (ze.get("offset") is not None and ze.get("length")) else r.get("path", ""),
+                        "direct_url": r.get("direct_url", ""),
+                        "size_mb": round(float(ze.get("length", 0)) / (1024 * 1024), 2) if ze.get("length") else r.get("size_mb", 0),
+                    }
+                    if ze.get("duration_sec") is not None:
+                        meta_copy["duration_sec"] = ze["duration_sec"]
+                    if ze.get("source_part") is not None:
+                        meta_copy["source_part"] = ze["source_part"]
+                    if ze.get("stitched"):
+                        meta_copy["stitched"] = True
+                    single_ch_meta[zc] = meta_copy
+            continue
         if orig_r.endswith((".opus", ".mp3")):
             chs = r.get("chapters")
             if isinstance(chs, list) and chs:
@@ -1543,6 +1588,9 @@ def reconstruct_novel(
                     if s_c == e_c:
                         single_covered_ch_set.add(s_c)
                         single_ch_meta[s_c] = dict(r)
+
+    cfg = load_config()
+    eff_cpz = int(chapters_per_zip) if chapters_per_zip is not None else int(cfg.get("chapters_per_zip", 50) or 0)
 
     ngram_index = build_chapter_ngram_index(chapters)
 
@@ -1587,8 +1635,76 @@ def reconstruct_novel(
         generate_markdown_audit_report(audit_report, os.path.splitext(audit_json_path)[0] + ".md")
 
     collected_hf_records = []
+    pending_zip_bundles: list[dict] = []
     deferred_boundary_meta: dict[int, dict] = {}
     boundary_cache_dir = os.path.join(work_dir, "boundary_cache")
+
+    def _record_hf_results(new_recs: list[dict]):
+        for nrec in new_recs:
+            rep_i = next(
+                (
+                    i
+                    for i, r in enumerate(collected_hf_records)
+                    if (nrec.get("id") and r.get("id") == nrec["id"])
+                    or (nrec.get("original_name") and r.get("original_name") == nrec["original_name"] and r.get("role") == nrec.get("role"))
+                ),
+                None,
+            )
+            if rep_i is not None:
+                collected_hf_records[rep_i] = nrec
+            else:
+                collected_hf_records.append(nrec)
+
+    def _cleanup_bundle_files(bundles_list: list[dict]):
+        for b in bundles_list:
+            for k in ("audio_path", "cover_path", "subtitles_path", "timeline_path", "srt_path", "lrc_path"):
+                fp = b.get(k)
+                if fp and os.path.exists(fp):
+                    try:
+                        os.remove(fp)
+                    except Exception:
+                        pass
+
+    def _flush_bundle_chunk(chunk_bundles: list[dict], *, use_zip: bool):
+        if not chunk_bundles:
+            return
+        try:
+            if len(chunk_bundles) == 1:
+                b0 = chunk_bundles[0]
+                res_map = upload_bundle_to_hf(
+                    audio_path=b0["audio_path"],
+                    cover_path=b0["cover_path"],
+                    subtitles_path=b0["subtitles_path"],
+                    timeline_path=b0["timeline_path"],
+                    srt_path=b0["srt_path"],
+                    lrc_path=b0["lrc_path"],
+                    repo_id=repo_id,
+                    token=token,
+                    path_in_repo=novel_name,
+                    series_title=novel_name,
+                    chapter_range=b0["chapter_range"],
+                    package_as_zip=use_zip,
+                    defer_index=defer_index,
+                    extra_meta=b0.get("extra_meta"),
+                )
+                new_recs = res_map.get("all", [])
+            else:
+                kwargs = dict(
+                    bundles=chunk_bundles,
+                    repo_id=repo_id,
+                    token=token,
+                    path_in_repo=novel_name,
+                    series_title=novel_name,
+                    defer_index=defer_index,
+                )
+                if use_zip:
+                    kwargs["chapters_per_zip"] = eff_cpz
+                    kwargs["upload_telegram"] = upload_telegram
+                new_recs = upload_bundles_batch_to_hf(**kwargs)
+            _record_hf_results(new_recs)
+        finally:
+            if use_zip:
+                _cleanup_bundle_files(chunk_bundles)
     os.makedirs(boundary_cache_dir, exist_ok=True)
     precomputed_audits = _load_cached_part_audits(from_audit)
     if precomputed_audits:
@@ -1907,7 +2023,8 @@ def reconstruct_novel(
 
                     prev_opus_path = prev_meta.get("_local_opus")
                     if not prev_opus_path or not os.path.exists(prev_opus_path):
-                        prev_src = prev_meta.get("direct_url") or prev_meta.get("path")
+                        prev_path_str = str(prev_meta.get("path") or "")
+                        prev_src = prev_path_str if "#offset=" in prev_path_str else (prev_meta.get("direct_url") or prev_path_str)
                         if prev_src:
                             prev_opus_path = os.path.join(part_dir, f".hf_prev_ch_{ch_num}.opus")
                             try:
@@ -1974,7 +2091,8 @@ def reconstruct_novel(
                     err_label=f"{raw_name} Chapter {ch_num}",
                 )
                 deferred_boundary_meta.pop(ch_num, None)
-                temp_opus_files.append(bundle["audio_path"])
+                if not (upload_hf and eff_cpz > 0 and split_chapters):
+                    temp_opus_files.append(bundle["audio_path"])
                 part_bundles.append(bundle)
 
                 # Cache boundary chapter state within slice before temp files are cleaned
@@ -2026,48 +2144,14 @@ def reconstruct_novel(
             part_summary["chapters_split"] = False
 
         if upload_hf and part_bundles:
-            if len(part_bundles) == 1:
-                b0 = part_bundles[0]
-                res_map = upload_bundle_to_hf(
-                    audio_path=b0["audio_path"],
-                    cover_path=b0["cover_path"],
-                    subtitles_path=b0["subtitles_path"],
-                    timeline_path=b0["timeline_path"],
-                    srt_path=b0["srt_path"],
-                    lrc_path=b0["lrc_path"],
-                    repo_id=repo_id,
-                    token=token,
-                    path_in_repo=novel_name,
-                    series_title=novel_name,
-                    chapter_range=b0["chapter_range"],
-                    package_as_zip=False,
-                    defer_index=defer_index,
-                    extra_meta=b0.get("extra_meta"),
-                )
-                new_recs = res_map.get("all", [])
+            if eff_cpz > 0 and split_chapters:
+                pending_zip_bundles.extend(part_bundles)
+                while len(pending_zip_bundles) >= eff_cpz:
+                    chunk_bundles = pending_zip_bundles[:eff_cpz]
+                    pending_zip_bundles = pending_zip_bundles[eff_cpz:]
+                    _flush_bundle_chunk(chunk_bundles, use_zip=True)
             else:
-                new_recs = upload_bundles_batch_to_hf(
-                    bundles=part_bundles,
-                    repo_id=repo_id,
-                    token=token,
-                    path_in_repo=novel_name,
-                    series_title=novel_name,
-                    defer_index=defer_index,
-                )
-            for nrec in new_recs:
-                rep_i = next(
-                    (
-                        i
-                        for i, r in enumerate(collected_hf_records)
-                        if (nrec.get("id") and r.get("id") == nrec["id"])
-                        or (nrec.get("original_name") and r.get("original_name") == nrec["original_name"] and r.get("role") == nrec.get("role"))
-                    ),
-                    None,
-                )
-                if rep_i is not None:
-                    collected_hf_records[rep_i] = nrec
-                else:
-                    collected_hf_records.append(nrec)
+                _flush_bundle_chunk(part_bundles, use_zip=False)
 
         # Clean large MP3/Opus files between parts to save disk space and checkpoint immediately
         for fp in (local_mp3, *temp_opus_files):
@@ -2078,7 +2162,7 @@ def reconstruct_novel(
                 pass
         _flush_outputs()
 
-    # Safety net: if any trailing boundary fragment was held locally but not consumed by a subsequent part, upload it cleanly
+    # Safety net: if any trailing boundary fragment was held locally but not consumed by a subsequent part, include it cleanly
     if upload_hf and not audit_only and deferred_boundary_meta:
         leftover_bundles = []
         for ch_n, dm in sorted(deferred_boundary_meta.items()):
@@ -2096,34 +2180,21 @@ def reconstruct_novel(
                     err_label=f"{dm.get('raw_name', '')} Chapter {ch_n}",
                 ))
         if leftover_bundles:
-            if len(leftover_bundles) == 1:
-                b0 = leftover_bundles[0]
-                res_map = upload_bundle_to_hf(
-                    audio_path=b0["audio_path"],
-                    cover_path=b0["cover_path"],
-                    subtitles_path=b0["subtitles_path"],
-                    timeline_path=b0["timeline_path"],
-                    srt_path=b0["srt_path"],
-                    lrc_path=b0["lrc_path"],
-                    repo_id=repo_id,
-                    token=token,
-                    path_in_repo=novel_name,
-                    series_title=novel_name,
-                    chapter_range=b0["chapter_range"],
-                    package_as_zip=False,
-                    defer_index=defer_index,
-                    extra_meta=b0.get("extra_meta"),
-                )
-                collected_hf_records.extend(res_map.get("all", []))
+            if eff_cpz > 0 and split_chapters:
+                pending_zip_bundles.extend(leftover_bundles)
             else:
-                collected_hf_records.extend(upload_bundles_batch_to_hf(
-                    bundles=leftover_bundles,
-                    repo_id=repo_id,
-                    token=token,
-                    path_in_repo=novel_name,
-                    series_title=novel_name,
-                    defer_index=defer_index,
-                ))
+                _flush_bundle_chunk(leftover_bundles, use_zip=False)
+
+    if upload_hf and not audit_only and pending_zip_bundles:
+        pending_zip_bundles.sort(
+            key=lambda b: (0, int(str(b.get("chapter_range", ""))))
+            if str(b.get("chapter_range", "")).isdigit()
+            else (1, str(b.get("chapter_range", "")))
+        )
+        while pending_zip_bundles:
+            chunk_bundles = pending_zip_bundles[:eff_cpz]
+            pending_zip_bundles = pending_zip_bundles[eff_cpz:]
+            _flush_bundle_chunk(chunk_bundles, use_zip=True)
 
     _flush_outputs()
     return audit_report
@@ -2447,6 +2518,8 @@ if __name__ == "__main__":
     parser.add_argument("--merged", action="store_false", dest="split_chapters", help="Upload a single multi-chapter compilation per part instead of splitting per chapter")
     parser.add_argument("--from-audit", action="append", help="Precomputed audit JSON file(s) or directory to reuse chapter_timeline & excluded_spans without re-running Whisper")
     parser.add_argument("--require-cached-audit", action="store_true", help="Skip any part lacking a cached timeline instead of running Whisper")
+    parser.add_argument("--chapters-per-zip", type=int, default=None, help="Chapters per uncompressed ZIP bundle (default from config.json, 0 = upload loose per-chapter files)")
+    parser.add_argument("--upload-telegram", action="store_true", help="Also upload created multi-chapter ZIP bundles to Telegram")
     args = parser.parse_args()
 
     ch_zip = args.chapters_zip
@@ -2510,5 +2583,7 @@ if __name__ == "__main__":
         chapters_filter=args.chapters,
         max_chapters=args.max_chapters,
         require_cached_audit=args.require_cached_audit,
+        chapters_per_zip=args.chapters_per_zip,
+        upload_telegram=args.upload_telegram,
     )
     print(json.dumps(report, indent=2, ensure_ascii=False))

@@ -29,6 +29,10 @@ on:
           - cadence
           - whisper
         default: 'cadence'
+      chapters_per_zip:
+        description: '📦 Chapters per uncompressed ZIP bundle (0 = loose individual files)'
+        required: false
+        default: '50'
 
 permissions:
   contents: write
@@ -102,9 +106,10 @@ jobs:
           TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
         run: |
           COUNT="${{ github.event.inputs.count }}"
+          CPZ="${{ github.event.inputs.chapters_per_zip || '50' }}"
           TARGET="${{ github.event.inputs.upload_target || 'hf' }}"
           ALIGN="${{ github.event.inputs.align || 'cadence' }}"
-          CMD="python3 -u generate_and_upload.py -i ./chapters/ --upload-target \"$TARGET\" --align \"$ALIGN\""
+          CMD="python3 -u generate_and_upload.py -i ./chapters/ --upload-target \"$TARGET\" --align \"$ALIGN\" --chapters-per-zip \"$CPZ\""
           if [ -n "$COUNT" ]; then CMD="$CMD --chapters-per-batch \"$COUNT\""; fi
           eval $CMD
 

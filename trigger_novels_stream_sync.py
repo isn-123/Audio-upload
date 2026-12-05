@@ -17,7 +17,7 @@ import urllib.request
 
 
 DEFAULT_SITE_URL = "https://novelstream.site"
-DEFAULT_OPERATIONS = ["new_chapter_detect", "audiobook_metadata", "audiobook_resources", "covers", "novel_metadata"]
+DEFAULT_OPERATIONS = ["new_chapter_detect", "audiobook_metadata", "audiobook_resources", "chapter_content", "covers", "novel_metadata"]
 
 
 def _api_request(url: str, api_key: str, method: str = "GET", payload: dict = None, timeout: int = 30) -> dict:

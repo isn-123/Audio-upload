@@ -2130,5 +2130,357 @@ class TestOptimizationReconstructionAndSync(unittest.TestCase):
         self.assertEqual(res["job"]["status"], "completed")
 
 
+class TestZipBundlingAndRepackaging(unittest.TestCase):
+    def test_package_chapters_bundle_into_zip_uses_zip_stored_exact_offsets(self):
+        import zipfile
+        import hf_uploader as hfu
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ch1_audio = os.path.join(tmp, "Lord of the Mysteries - Chapter 1 - Crimson.opus")
+            ch1_cover = os.path.join(tmp, "Lord of the Mysteries - Chapter 1 - Crimson_cover.webp")
+            ch1_srt = os.path.join(tmp, "Lord of the Mysteries - Chapter 1 - Crimson_subtitles.srt")
+            ch2_audio = os.path.join(tmp, "Lord of the Mysteries - Chapter 2 - Situation.opus")
+            ch2_lrc = os.path.join(tmp, "Lord of the Mysteries - Chapter 2 - Situation_subtitles.lrc")
+
+            payloads = {
+                ch1_audio: b"OggS\x00\x02ch1-audio-binary-" + b"A" * 512,
+                ch1_cover: b"RIFF\x00\x00\x00\x00WEBPVP8 ch1-cov",
+                ch1_srt: b"1\n00:00:00,000 --> 00:00:02,000\nCrimson\n",
+                ch2_audio: b"OggS\x00\x02ch2-audio-binary-" + b"B" * 768,
+                ch2_lrc: b"[00:00.00]Situation\n",
+            }
+            for fp, data in payloads.items():
+                with open(fp, "wb") as f:
+                    f.write(data)
+
+            bundles = [
+                {
+                    "audio_path": ch1_audio,
+                    "cover_path": ch1_cover,
+                    "srt_path": ch1_srt,
+                    "chapter_range": "1",
+                    "extra_meta": {"chapters": [1], "duration_sec": 120.5},
+                },
+                {
+                    "audio_path": ch2_audio,
+                    "lrc_path": ch2_lrc,
+                    "chapter_range": "2",
+                    "extra_meta": {"chapters": [2], "duration_sec": 140.25},
+                },
+            ]
+            zip_out = os.path.join(tmp, "Lord of the Mysteries - Chapters 1-2.zip")
+            out_path, entries_meta = hfu.package_chapters_bundle_into_zip(
+                zip_output_path=zip_out,
+                bundles=bundles,
+                series_title="Lord of the Mysteries",
+                chapter_range="1-2",
+            )
+            self.assertEqual(out_path, zip_out)
+            self.assertTrue(os.path.exists(zip_out))
+
+            with zipfile.ZipFile(zip_out, "r") as zf:
+                for zinfo in zf.infolist():
+                    self.assertEqual(zinfo.compress_type, zipfile.ZIP_STORED)
+                self.assertIn("manifest.json", zf.namelist())
+                manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+                self.assertEqual(manifest["archive_format"], "zip_stored")
+                self.assertEqual(manifest["chapters"], [1, 2])
+
+            with open(zip_out, "rb") as fp:
+                raw_zip = fp.read()
+
+            by_name = {os.path.basename(k): v for k, v in payloads.items()}
+            self.assertEqual(len(entries_meta), len(payloads))
+            for em in entries_meta:
+                off = em["offset"]
+                length = em["length"]
+                expected_bytes = by_name[em["original_name"]]
+                self.assertEqual(length, len(expected_bytes))
+                self.assertEqual(raw_zip[off : off + length], expected_bytes)
+
+    def test_upload_zip_bundles_to_hf_chunks_and_notifies_telegram(self):
+        import hf_uploader as hfu
+
+        commits = []
+        tg_calls = []
+
+        class FakeApi:
+            def __init__(self, token=None):
+                pass
+            def create_commit(self, **kw):
+                commits.append(kw["operations"])
+                return True
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bundles = []
+            for ch in (1, 2, 3):
+                ap = os.path.join(tmp, f"Lord of the Mysteries - Chapter {ch}.opus")
+                cp = os.path.join(tmp, f"Lord of the Mysteries - Chapter {ch}_cover.webp")
+                with open(ap, "wb") as f:
+                    f.write(f"opus-{ch}".encode())
+                with open(cp, "wb") as f:
+                    f.write(f"webp-{ch}".encode())
+                bundles.append({
+                    "audio_path": ap,
+                    "cover_path": cp,
+                    "chapter_range": str(ch),
+                    "extra_meta": {"chapters": [ch], "duration_sec": 100.0 + ch},
+                })
+
+            with patch.dict(os.environ, {"HF_TOKEN": "hf_dummy"}), \
+                 patch.object(hfu, "HfApi", FakeApi), \
+                 patch.object(hfu, "hf_hub_download", side_effect=FileNotFoundError("no db")), \
+                 patch.object(hfu, "CommitOperationAdd", lambda path_in_repo, path_or_fileobj: ("add", path_in_repo)), \
+                 patch("telegram_uploader.send_zip_bundle_to_telegram", side_effect=lambda zip_path, **kw: tg_calls.append((os.path.basename(zip_path), kw)) or True):
+                recs = hfu.upload_zip_bundles_to_hf(
+                    bundles=bundles,
+                    chapters_per_zip=2,
+                    repo_id="ausable14/DB",
+                    token="hf_dummy",
+                    path_in_repo="Lord of the Mysteries",
+                    series_title="Lord of the Mysteries",
+                    upload_telegram=True,
+                    work_dir=tmp,
+                )
+
+            self.assertEqual(len(recs), 2)
+            self.assertTrue(all(r["role"] == "chapter_zip" for r in recs))
+            self.assertEqual([r["chapter_range"] for r in recs], ["1-2", "3"])
+            self.assertEqual(len(tg_calls), 2)
+            self.assertEqual(tg_calls[0][1]["chapter_range"], "1-2")
+            self.assertEqual(tg_calls[0][1]["chapters_count"], 2)
+            self.assertEqual(tg_calls[1][1]["chapter_range"], "3")
+            self.assertEqual(tg_calls[1][1]["chapters_count"], 1)
+
+    def test_repackage_novel_chapters_on_hf_deletes_loose_blobs_and_preserves_series_covers(self):
+        import hf_uploader as hfu
+
+        with tempfile.TemporaryDirectory() as tmp:
+            blob_bytes = {}
+            old_records = [
+                {"id": "cov_s", "role": "series_cover", "original_name": "cover.webp", "path": "Lord of the Mysteries/cover_s.dat"},
+                {"id": "pos_s", "role": "series_poster", "original_name": "poster.webp", "path": "Lord of the Mysteries/poster_s.dat"},
+            ]
+            for ch in (1, 2, 3):
+                a_name = f"Lord of the Mysteries - Chapter {ch} - Title {ch}.opus"
+                s_name = f"Lord of the Mysteries - Chapter {ch} - Title {ch}_subtitles.srt"
+                a_path = f"Lord of the Mysteries/a_{ch}.dat"
+                s_path = f"Lord of the Mysteries/s_{ch}.dat"
+                blob_bytes[a_path] = f"AUDIO_CH_{ch}_PAYLOAD".encode() * 20
+                blob_bytes[s_path] = f"1\n00:00:00,000 --> 00:00:02,000\nCh {ch}\n".encode()
+                old_records.append({
+                    "id": f"aid_{ch}",
+                    "role": "chapter_audio",
+                    "original_name": a_name,
+                    "path": a_path,
+                    "chapters": [ch],
+                    "duration_sec": 300.0 + ch,
+                })
+                old_records.append({
+                    "id": f"sid_{ch}",
+                    "role": "srt",
+                    "original_name": s_name,
+                    "path": s_path,
+                    "chapters": [ch],
+                })
+
+            db_path = os.path.join(tmp, "db.json")
+            with open(db_path, "w", encoding="utf-8") as f:
+                json.dump(old_records, f)
+
+            uploaded_blobs = {}
+            commits = []
+            tg_uploads = []
+
+            class FakeApi:
+                def __init__(self, token=None):
+                    pass
+                def list_repo_files(self, **kw):
+                    return ["Lord of the Mysteries/db.json", *[r["path"] for r in old_records]]
+                def create_commit(self, **kw):
+                    ops = kw["operations"]
+                    commits.append(ops)
+                    for op in ops:
+                        if op[0] == "add":
+                            src = op[2]
+                            if isinstance(src, str) and os.path.exists(src):
+                                with open(src, "rb") as sf:
+                                    uploaded_blobs[op[1]] = sf.read()
+                    return True
+
+            def fake_hf_dl(repo_id=None, filename=None, **_kw):
+                if filename in uploaded_blobs:
+                    p = os.path.join(tmp, f"dl_{os.path.basename(filename)}_{len(commits)}")
+                    with open(p, "wb") as df:
+                        df.write(uploaded_blobs[filename])
+                    return p
+                if filename and filename.endswith("db.json"):
+                    return db_path
+                p = os.path.join(tmp, f"src_{os.path.basename(filename or 'x')}")
+                with open(p, "wb") as df:
+                    df.write(blob_bytes[filename])
+                return p
+
+            with patch.dict(os.environ, {"HF_TOKEN": "hf_dummy"}), \
+                 patch.object(hfu, "HfApi", FakeApi), \
+                 patch.object(hfu, "hf_hub_download", side_effect=fake_hf_dl), \
+                 patch.object(hfu, "CommitOperationAdd", lambda path_in_repo, path_or_fileobj: ("add", path_in_repo, path_or_fileobj)), \
+                 patch.object(hfu, "CommitOperationDelete", lambda path_in_repo: ("del", path_in_repo)), \
+                 patch("telegram_uploader.send_zip_bundle_to_telegram", side_effect=lambda zip_path, **kw: tg_uploads.append(kw) or True):
+                res = hfu.repackage_novel_chapters_on_hf(
+                    novel_name="Lord of the Mysteries",
+                    chapters_per_zip=2,
+                    upload_telegram=True,
+                    work_dir=os.path.join(tmp, "repack"),
+                )
+
+            self.assertEqual(res["chapters_repackaged"], 3)
+            self.assertEqual(res["zips_created"], 2)
+            self.assertEqual(res["deleted_files"], 6)
+            self.assertEqual(len(tg_uploads), 2)
+
+            final_db = json.loads(uploaded_blobs["Lord of the Mysteries/db.json"].decode("utf-8"))
+            self.assertEqual(sorted(r["role"] for r in final_db), ["chapter_zip", "chapter_zip", "series_cover", "series_poster"])
+            ch1_zip = next(r for r in final_db if r.get("role") == "chapter_zip" and r.get("chapter_range") == "1-2")
+            raw_zip1 = uploaded_blobs[ch1_zip["path"]]
+            ch1_audio_entry = next(e for e in ch1_zip["entries"] if e["chapter"] == 1 and e["role"] == "chapter_audio")
+            self.assertEqual(
+                raw_zip1[ch1_audio_entry["offset"] : ch1_audio_entry["offset"] + ch1_audio_entry["length"]],
+                blob_bytes["Lord of the Mysteries/a_1.dat"],
+            )
+            deleted_paths = sorted(op[1] for ops in commits for op in ops if op[0] == "del")
+            self.assertEqual(deleted_paths, sorted(blob_bytes.keys()))
+
+    def test_reconstruct_novel_buffers_cross_part_chapters_into_zip_chunks(self):
+        import reconstruct_audiobooks as ra
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_chapters = {
+                1: {"number": 1, "title": "Ch1", "text": "One."},
+                2: {"number": 2, "title": "Ch2", "text": "Two."},
+                3: {"number": 3, "title": "Ch3", "text": "Three."},
+            }
+            fake_discovered = {
+                "audio_items": [
+                    {"audio_item": {"name": "001 - Lord of the Mysteries Chapter 1.mp3", "id": "p1"}},
+                    {"audio_item": {"name": "002 - Lord of the Mysteries Chapter 2-3.mp3", "id": "p2"}},
+                ]
+            }
+            audit_json = os.path.join(tmp, "audit.json")
+            with open(audit_json, "w", encoding="utf-8") as f:
+                json.dump({
+                    "novel": "Lord of the Mysteries",
+                    "processed_parts": [
+                        {
+                            "part": 1,
+                            "excluded_spans": [],
+                            "chapter_timeline": [{"chapter": 1, "title": "Chapter 1: Ch1", "start": 0.0, "end": 180.0}],
+                        },
+                        {
+                            "part": 2,
+                            "excluded_spans": [],
+                            "chapter_timeline": [
+                                {"chapter": 2, "title": "Chapter 2: Ch2", "start": 0.0, "end": 180.0},
+                                {"chapter": 3, "title": "Chapter 3: Ch3", "start": 180.0, "end": 360.0},
+                            ],
+                        },
+                    ],
+                }, f)
+
+            batch_calls = []
+            single_calls = []
+
+            def fake_dl(_info, out_path, **_kw):
+                with open(out_path, "wb") as f:
+                    f.write(b"ID3")
+
+            def fake_reencode(_src, _keep, out_opus, **_kw):
+                with open(out_opus, "wb") as f:
+                    f.write(b"OggS" + b"\x00" * 32)
+                return True
+
+            def fake_thumb(**kw):
+                with open(kw["output_path"], "wb") as f:
+                    f.write(b"RIFF\x00\x00\x00\x00WEBPVP8 ")
+                return True
+
+            def fake_batch(**kw):
+                batch_calls.append(([b["chapter_range"] for b in kw["bundles"]], kw.get("chapters_per_zip"), kw.get("upload_telegram")))
+                return [{"role": "chapter_zip", "chapters": [int(b["chapter_range"]) for b in kw["bundles"]]}]
+
+            def fake_single(**kw):
+                single_calls.append((kw["chapter_range"], kw.get("package_as_zip")))
+                return {"all": [{"role": "chapter_zip", "chapters": [int(kw["chapter_range"])]}]}
+
+            with patch.dict(os.environ, {"HF_TOKEN": "hf_dummy"}), \
+                 patch.object(ra, "load_all_novel_chapters", return_value=(fake_chapters, fake_discovered)), \
+                 patch.object(ra, "ensure_novel_assets", return_value={}), \
+                 patch.object(ra, "ensure_novel_font", return_value=None), \
+                 patch.object(ra, "fetch_hf_db_records", return_value=[{"role": "series_cover"}, {"role": "series_poster"}]), \
+                 patch.object(ra, "_stream_download_with_retry", side_effect=fake_dl), \
+                 patch.object(ra, "get_audio_duration", side_effect=lambda p: 360.0 if "002" in os.path.basename(p) else 180.0), \
+                 patch.object(ra, "_reencode_keep_intervals_to_opus", side_effect=fake_reencode), \
+                 patch.object(ra, "generate_chapter_thumbnail", side_effect=fake_thumb), \
+                 patch.object(ra, "embed_chapters_into_audio", return_value=True), \
+                 patch.object(ra, "embed_cover_in_audio", return_value=True), \
+                 patch.object(ra, "upload_bundles_batch_to_hf", side_effect=fake_batch), \
+                 patch.object(ra, "upload_bundle_to_hf", side_effect=fake_single):
+                ra.reconstruct_novel(
+                    novel_name="Lord of the Mysteries",
+                    work_dir=os.path.join(tmp, "work"),
+                    from_audit=audit_json,
+                    require_cached_audit=True,
+                    chapters_per_zip=2,
+                    upload_telegram=True,
+                )
+
+            self.assertEqual(batch_calls, [(["1", "2"], 2, True)])
+            self.assertEqual(single_calls, [("3", True)])
+
+    def test_generate_and_upload_batches_chapters_into_zip_archives(self):
+        import generate_and_upload as gau
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ch_dir = os.path.join(tmp, "chapters")
+            os.makedirs(ch_dir, exist_ok=True)
+            for idx in (1, 2, 3):
+                with open(os.path.join(ch_dir, f"My Novel - Chapter {idx}.txt"), "w", encoding="utf-8") as f:
+                    f.write(f"Chapter {idx} body.")
+
+            def fake_synth(input_file, *_args, **_kw):
+                base = os.path.splitext(input_file)[0]
+                ap = f"{base}.opus"
+                with open(ap, "wb") as f:
+                    f.write(b"OggS" + os.path.basename(input_file).encode())
+                return ap
+
+            def fake_cov(**kw):
+                with open(kw["output_jpg_path"], "wb") as f:
+                    f.write(b"RIFF\x00\x00\x00\x00WEBPVP8 ")
+                return True
+
+            zip_upload_calls = []
+            moved_files = []
+
+            with patch.object(gau, "load_config", return_value={"chapter_by_chapter": True, "chapters_per_zip": 50, "bitrate": 64, "threads": 1, "speed": 1.0, "format": "opus", "cover_format": "webp"}), \
+                 patch.object(gau, "_synthesize_chapter", side_effect=fake_synth), \
+                 patch.object(gau, "generate_cover_image", side_effect=fake_cov), \
+                 patch.object(gau, "get_audio_duration", return_value=42.0), \
+                 patch.object(gau, "prepare_audio_metadata_and_companions", return_value={"srt": None, "lrc": None}), \
+                 patch.object(gau, "notify_job_start", return_value=None), \
+                 patch.object(gau, "notify_progress", return_value=None), \
+                 patch.object(gau, "_resolve_novel_author", return_value="Author"), \
+                 patch.object(gau, "upload_zip_bundles_to_hf", side_effect=lambda **kw: zip_upload_calls.append(kw) or [{"role": "chapter_zip"}]), \
+                 patch.object(gau, "_move_to_completed", side_effect=lambda fs: moved_files.extend(fs)), \
+                 patch.object(sys, "argv", ["generate_and_upload.py", "-i", ch_dir, "--upload-target", "hf", "--chapters-per-zip", "2", "--upload-telegram"]):
+                gau.main()
+
+            self.assertEqual(len(zip_upload_calls), 1)
+            self.assertEqual([b["chapter_range"] for b in zip_upload_calls[0]["bundles"]], ["1", "2", "3"])
+            self.assertEqual(zip_upload_calls[0]["chapters_per_zip"], 2)
+            self.assertTrue(zip_upload_calls[0]["upload_telegram"])
+            self.assertEqual(len(moved_files), 3)
+
+
 if __name__ == "__main__":
     unittest.main()

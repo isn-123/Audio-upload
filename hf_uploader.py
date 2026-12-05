@@ -13,6 +13,9 @@ import json
 import os
 import random
 import re
+import shutil
+import struct
+import tempfile
 import time
 import urllib.parse
 import zipfile
@@ -201,33 +204,85 @@ HTML_FRONTEND_TEMPLATE = """<!DOCTYPE html>
             const totalMb = files.reduce((acc, f) => acc + (f.size_mb || 0), 0);
             document.getElementById('total-size').textContent = (totalMb / 1024).toFixed(2) + ' GB';
         }
-        function renderFiles(files) {
+        function sliceUrl(zipUrl, entry) {
+            try {
+                const u = new URL(zipUrl);
+                u.searchParams.set('offset', String(entry.offset));
+                u.searchParams.set('length', String(entry.length));
+                u.searchParams.set('name', entry.original_name);
+                return u.toString();
+            } catch (e) {
+                return zipUrl;
+            }
+        }
+        function toggleEntries(idx) {
+            const box = document.getElementById('zip-entries-' + idx);
+            if (!box) return;
+            box.style.display = (box.style.display === 'none' || !box.style.display) ? 'block' : 'none';
+        }
+        function renderFiles(files, forceExpand) {
             const listEl = document.getElementById('file-list');
             if (files.length === 0) {
                 listEl.innerHTML = '<div class="empty-state">No matching files found.</div>';
                 return;
             }
-            listEl.innerHTML = files.map(file => {
+            listEl.innerHTML = files.map((file, idx) => {
                 const dateStr = file.uploaded_at ? new Date(file.uploaded_at).toLocaleDateString() : '';
+                const entries = Array.isArray(file.entries) ? file.entries : [];
+                const audioEntries = entries.filter(e => e.role === 'chapter_audio' || e.role === 'audio');
+                let subListHtml = '';
+                if (audioEntries.length > 0) {
+                    const rows = audioEntries.map(ae => {
+                        const aUrl = sliceUrl(file.download_url, ae);
+                        const ch = ae.chapter;
+                        const subs = entries.filter(e => e.chapter === ch && (e.role === 'srt' || e.role === 'lrc' || e.role === 'subtitles' || e.role === 'cover'));
+                        const miniLinks = subs.map(se => `<a class="btn" style="padding:0.25rem 0.55rem;font-size:0.75rem;" href="${sliceUrl(file.download_url, se)}&download=true" download="${escapeHtml(se.original_name)}">${escapeHtml(se.role.toUpperCase())}</a>`).join(' ');
+                        const mb = (ae.length / (1024 * 1024)).toFixed(2);
+                        return `<div style="display:flex;justify-content:space-between;align-items:center;gap:0.6rem;padding:0.45rem 0;border-top:1px solid var(--border-color);flex-wrap:wrap;">
+                            <span style="font-size:0.85rem;color:var(--text-main);word-break:break-all;">${escapeHtml(ae.original_name)} <span style="color:var(--text-dim);">(${mb} MB)</span></span>
+                            <span style="display:flex;gap:0.35rem;flex-wrap:wrap;">
+                                <a class="btn btn-primary" style="padding:0.25rem 0.65rem;font-size:0.75rem;" href="${aUrl}&download=true" download="${escapeHtml(ae.original_name)}">⬇️ Audio</a>
+                                ${miniLinks}
+                            </span>
+                        </div>`;
+                    }).join('');
+                    subListHtml = `<div id="zip-entries-${idx}" style="display:${forceExpand ? 'block' : 'none'};margin-top:0.85rem;">${rows}</div>`;
+                }
+                const chBtn = audioEntries.length > 0
+                    ? `<button class="btn" onclick="toggleEntries(${idx})">📖 Chapters (${audioEntries.length})</button>`
+                    : '';
                 return `
-                    <div class="file-card">
-                        <div class="file-info">
-                            <div class="file-name">${escapeHtml(file.original_name)}</div>
-                            <div class="file-meta">
-                                <span>📦 ${file.size_mb} MB</span>
-                                <span>📅 ${dateStr}</span>
+                    <div class="file-card" style="flex-direction:column;align-items:stretch;">
+                        <div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap;">
+                            <div class="file-info">
+                                <div class="file-name">${escapeHtml(file.original_name)}</div>
+                                <div class="file-meta">
+                                    <span>📦 ${file.size_mb} MB</span>
+                                    ${audioEntries.length ? `<span>🗂️ ${audioEntries.length} chapters</span>` : ''}
+                                    <span>📅 ${dateStr}</span>
+                                </div>
+                            </div>
+                            <div class="file-actions">
+                                ${chBtn}
+                                <button class="btn btn-primary" onclick="downloadFile('${file.download_url}', '${escapeHtml(file.original_name)}')">⬇️ Download</button>
+                                <button class="btn" onclick="copyAria2('${file.download_url}', '${escapeHtml(file.original_name)}')">⚡ aria2</button>
                             </div>
                         </div>
-                        <div class="file-actions">
-                            <button class="btn btn-primary" onclick="downloadFile('${file.download_url}', '${escapeHtml(file.original_name)}')">⬇️ Download</button>
-                            <button class="btn" onclick="copyAria2('${file.download_url}', '${escapeHtml(file.original_name)}')">⚡ aria2</button>
-                        </div>
+                        ${subListHtml}
                     </div>`;
             }).join('');
         }
         function filterFiles() {
-            const q = document.getElementById('search').value.toLowerCase();
-            renderFiles(allFiles.filter(f => f.original_name.toLowerCase().includes(q)));
+            const q = document.getElementById('search').value.toLowerCase().trim();
+            if (!q) {
+                renderFiles(allFiles, false);
+                return;
+            }
+            const matched = allFiles.filter(f =>
+                f.original_name.toLowerCase().includes(q) ||
+                (Array.isArray(f.entries) && f.entries.some(e => (e.original_name || '').toLowerCase().includes(q)))
+            );
+            renderFiles(matched, true);
         }
         function downloadFile(url, originalName) {
             const a = document.createElement("a");
@@ -286,7 +341,7 @@ def _parse_chapter_bounds(chapter_range: str) -> tuple:
     return None, None
 
 
-def _update_remote_indexes(api, repo_id: str, repo_type: str, token: str, folder: str, new_records: list):
+def _update_remote_indexes(api, repo_id: str, repo_type: str, token: str, folder: str, new_records: list, remove_paths: set = None):
     """Updates remote db.json, manifest.json, and index.html atomically in ONE commit."""
     db_filename = f"{folder}/db.json" if folder else "db.json"
     html_filename = f"{folder}/index.html" if folder else "index.html"
@@ -302,6 +357,9 @@ def _update_remote_indexes(api, repo_id: str, repo_type: str, token: str, folder
             db_records = []
     except Exception:
         db_records = []
+
+    if remove_paths:
+        db_records = [r for r in db_records if not (isinstance(r, dict) and r.get("path") in remove_paths)]
 
     for nrec in new_records:
         existing_idx = next(
@@ -420,6 +478,97 @@ def upload_to_hf(
     return new_record
 
 
+def _zip_local_payload_offset(fp, header_offset: int) -> int:
+    """Reads the actual PK\\x03\\x04 local header to compute the exact raw payload byte offset."""
+    fp.seek(header_offset)
+    hdr = fp.read(30)
+    if len(hdr) < 30 or hdr[:4] != b"PK\x03\x04":
+        raise ValueError(f"Invalid ZIP local file header at offset {header_offset}")
+    fname_len, extra_len = struct.unpack("<HH", hdr[26:30])
+    return header_offset + 30 + fname_len + extra_len
+
+
+def package_chapters_bundle_into_zip(
+    zip_output_path: str,
+    bundles: list[dict],
+    series_title: str = "",
+    chapter_range: str = "",
+) -> tuple[str, list[dict]]:
+    """
+    Packs multiple chapter bundles (audio, cover, subtitles JSON/SRT/LRC, timeline) into
+    a single uncompressed ZIP_STORED archive so individual chapters can be streamed and
+    downloaded directly via HTTP Range byte-offset slices without extracting the ZIP.
+    Returns `(zip_output_path, entries_meta)`.
+    """
+    os.makedirs(os.path.dirname(os.path.abspath(zip_output_path)) or ".", exist_ok=True)
+    added_arcs = set()
+    pending_meta = []
+
+    with zipfile.ZipFile(zip_output_path, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as zf:
+        for b in bundles:
+            b_range = str(b.get("chapter_range") or "")
+            s_ch, _ = _parse_chapter_bounds(b_range)
+            extra_meta = b.get("extra_meta") if isinstance(b.get("extra_meta"), dict) else {}
+            ch_num = s_ch
+            for role, key in (
+                ("chapter_audio", "audio_path"),
+                ("cover", "cover_path"),
+                ("subtitles", "subtitles_path"),
+                ("timeline", "timeline_path"),
+                ("srt", "srt_path"),
+                ("lrc", "lrc_path"),
+            ):
+                fpath = b.get(key)
+                if not fpath or not os.path.exists(fpath):
+                    continue
+                arc = os.path.basename(fpath)
+                if arc in added_arcs:
+                    continue
+                added_arcs.add(arc)
+                zf.write(fpath, arcname=arc)
+                entry_rec = {
+                    "original_name": arc,
+                    "role": role,
+                    "length": os.path.getsize(fpath),
+                }
+                if ch_num is not None:
+                    entry_rec["chapter"] = int(ch_num)
+                if role == "chapter_audio":
+                    if extra_meta.get("duration_sec") is not None:
+                        entry_rec["duration_sec"] = extra_meta["duration_sec"]
+                    if extra_meta.get("source_part") is not None:
+                        entry_rec["source_part"] = extra_meta["source_part"]
+                    if extra_meta.get("stitched"):
+                        entry_rec["stitched"] = True
+                pending_meta.append(entry_rec)
+
+    entries_meta = []
+    with zipfile.ZipFile(zip_output_path, "r") as zf_r, open(zip_output_path, "rb") as fp:
+        for em in pending_meta:
+            zinfo = zf_r.getinfo(em["original_name"])
+            em["offset"] = _zip_local_payload_offset(fp, zinfo.header_offset)
+            em["length"] = zinfo.file_size
+            entries_meta.append(em)
+
+    ch_list = sorted({em["chapter"] for em in entries_meta if em.get("chapter") is not None})
+    start_ch = ch_list[0] if ch_list else _parse_chapter_bounds(chapter_range)[0]
+    end_ch = ch_list[-1] if ch_list else _parse_chapter_bounds(chapter_range)[1]
+    manifest_meta = {
+        "series": series_title,
+        "chapter_range": chapter_range or (f"{start_ch}-{end_ch}" if start_ch is not None else ""),
+        "start_chapter": start_ch,
+        "end_chapter": end_ch,
+        "chapters": ch_list,
+        "archive_format": "zip_stored",
+        "created_at": _utc_iso(),
+        "entries": entries_meta,
+    }
+    with zipfile.ZipFile(zip_output_path, "a", compression=zipfile.ZIP_STORED, allowZip64=True) as zf_a:
+        zf_a.writestr("manifest.json", json.dumps(manifest_meta, indent=2, ensure_ascii=False))
+
+    return zip_output_path, entries_meta
+
+
 def package_bundle_into_zip(
     zip_output_path: str,
     audio_path: str = None,
@@ -431,12 +580,12 @@ def package_bundle_into_zip(
     chapter_range: str = "",
     video_path: str = None,
 ) -> str:
-    """Packages audio, cover, subtitles (.json/.srt/.lrc), and timeline into a compact ZIP archive."""
+    """Packages audio, cover, subtitles (.json/.srt/.lrc), and timeline into a ZIP_STORED archive."""
     os.makedirs(os.path.dirname(os.path.abspath(zip_output_path)), exist_ok=True)
     added_files = []
     start_ch, end_ch = _parse_chapter_bounds(chapter_range)
 
-    with zipfile.ZipFile(zip_output_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    with zipfile.ZipFile(zip_output_path, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as zf:
         for p in [audio_path, cover_path, subtitles_path, timeline_path, video_path]:
             if p and os.path.exists(p):
                 arc = os.path.basename(p)
@@ -678,6 +827,147 @@ def _build_bundle_entries(
     return records_by_role, new_records, file_entries
 
 
+def _bundle_chapter_num(bundle: dict) -> int:
+    s_ch, _ = _parse_chapter_bounds(str(bundle.get("chapter_range") or ""))
+    if s_ch is not None:
+        return s_ch
+    ap = bundle.get("audio_path") or ""
+    _, fn_s, _ = (None, *_parse_chapter_bounds(os.path.basename(ap)))
+    return fn_s if fn_s is not None else 999999
+
+
+def upload_zip_bundles_to_hf(
+    bundles: list[dict],
+    chapters_per_zip: int = 50,
+    repo_id: str = None,
+    token: str = None,
+    path_in_repo: str = None,
+    repo_type: str = "dataset",
+    series_title: str = "",
+    defer_index: bool = False,
+    upload_telegram: bool = False,
+    work_dir: str = None,
+) -> list[dict]:
+    """
+    Packs sorted chapter bundles into uncompressed ZIP_STORED archives (`chapters_per_zip`
+    chapters per ZIP), uploads each ZIP atomically to HF, optionally delivers each ZIP to
+    Telegram, and returns clean `chapter_zip` db.json records with per-entry byte offsets.
+    """
+    token = token or os.getenv("HF_TOKEN")
+    repo_id = repo_id or os.getenv("HF_REPO", "ausable14/DB")
+    path_in_repo = path_in_repo if path_in_repo is not None else os.getenv("HF_FOLDER", "")
+    if not token:
+        raise ValueError("HF_TOKEN is required for Hugging Face upload.")
+    if not bundles:
+        return []
+    if HfApi is None:
+        raise ImportError("huggingface_hub package is not installed.")
+
+    folder = path_in_repo.strip("/") if path_in_repo else (series_title.strip() if series_title else "")
+    eff_series = series_title or folder or "Novel"
+    clean_series = re.sub(r'[\/\\:\*\?"<>\|]', "_", eff_series).strip() or "Novel"
+    worker_url = os.getenv("WORKER_URL", "https://dl.e-ux.workers.dev").rstrip("/")
+    api = HfApi(token=token)
+
+    sorted_bundles = sorted(bundles, key=_bundle_chapter_num)
+    chunk_sz = max(1, int(chapters_per_zip or 50))
+    zip_dir = work_dir or tempfile.mkdtemp(prefix="hf_zip_bundles_")
+    os.makedirs(zip_dir, exist_ok=True)
+    created_dir = work_dir is None
+
+    zip_records = []
+    try:
+        for i in range(0, len(sorted_bundles), chunk_sz):
+            chunk = sorted_bundles[i : i + chunk_sz]
+            ch_nums = []
+            for b in chunk:
+                s_c, e_c = _parse_chapter_bounds(str(b.get("chapter_range") or ""))
+                if s_c is not None and e_c is not None:
+                    ch_nums.extend(range(s_c, e_c + 1))
+            ch_nums = sorted(set(ch_nums))
+            if ch_nums:
+                ch_range = f"{ch_nums[0]}-{ch_nums[-1]}" if ch_nums[0] != ch_nums[-1] else str(ch_nums[0])
+            else:
+                ch_range = f"batch_{i // chunk_sz + 1}"
+
+            zip_filename = f"{clean_series} - Chapters {ch_range}.zip"
+            zip_local = os.path.join(zip_dir, zip_filename)
+            st_z = time.time()
+            _, entries_meta = package_chapters_bundle_into_zip(
+                zip_output_path=zip_local,
+                bundles=chunk,
+                series_title=eff_series,
+                chapter_range=ch_range,
+            )
+            zip_fid, zip_disg = generate_disguised_name(zip_local)
+            remote_path = f"{folder}/{zip_disg}" if folder else zip_disg
+            zip_mb = round(os.path.getsize(zip_local) / (1024 * 1024), 2)
+
+            if CommitOperationAdd is not None and callable(getattr(api, "create_commit", None)):
+                op = CommitOperationAdd(path_in_repo=remote_path, path_or_fileobj=zip_local)
+                _hf_commit_operations(
+                    api,
+                    repo_id,
+                    repo_type,
+                    [op],
+                    f"Upload {eff_series} Chapters {ch_range} ZIP ({len(chunk)} chapters, {zip_mb:.2f} MB)",
+                )
+            else:
+                _hf_call_with_backoff(api.upload_file, path_or_fileobj=zip_local, path_in_repo=remote_path, repo_id=repo_id, repo_type=repo_type, label=f"HF ZIP {ch_range}")
+            print(f"[✓] [HF] Uploaded '{zip_filename}' ({len(chunk)} chs, {zip_mb:.2f} MB -> {remote_path} in {time.time() - st_z:.1f}s)", flush=True)
+
+            dl_url = f"{worker_url}/?repo={repo_id}&file={remote_path}&name={urllib.parse.quote(zip_filename)}"
+            zip_record = {
+                "id": zip_fid,
+                "role": "chapter_zip",
+                "original_name": zip_filename,
+                "disguised_name": zip_disg,
+                "path": remote_path,
+                "size_mb": zip_mb,
+                "series": eff_series,
+                "chapter_range": ch_range,
+                "start_chapter": ch_nums[0] if ch_nums else None,
+                "end_chapter": ch_nums[-1] if ch_nums else None,
+                "chapters_count": len(ch_nums) if ch_nums else len(chunk),
+                "chapters": ch_nums,
+                "archive_format": "zip_stored",
+                "entries": entries_meta,
+                "direct_url": f"https://huggingface.co/datasets/{repo_id}/resolve/main/{remote_path}",
+                "download_url": dl_url,
+                "uploaded_at": _utc_iso(),
+            }
+            zip_records.append(zip_record)
+
+            if upload_telegram:
+                try:
+                    from telegram_uploader import send_zip_bundle_to_telegram
+                    first_cov = next((b.get("cover_path") for b in chunk if b.get("cover_path") and os.path.exists(b["cover_path"])), None)
+                    send_zip_bundle_to_telegram(
+                        zip_path=zip_local,
+                        series_title=eff_series,
+                        chapter_range=ch_range,
+                        chapters_count=len(ch_nums) or len(chunk),
+                        thumb_path=first_cov,
+                        hf_dl_url=dl_url,
+                    )
+                except Exception as tge:
+                    print(f"[!] Warning delivering ZIP '{zip_filename}' to Telegram: {tge}", flush=True)
+
+            if os.path.exists(zip_local):
+                try:
+                    os.remove(zip_local)
+                except Exception:
+                    pass
+    finally:
+        if created_dir and os.path.exists(zip_dir):
+            shutil.rmtree(zip_dir, ignore_errors=True)
+
+    if zip_records and not defer_index:
+        _update_remote_indexes(api, repo_id, repo_type, token, folder, zip_records)
+
+    return zip_records
+
+
 def upload_bundles_batch_to_hf(
     bundles: list[dict],
     repo_id: str = None,
@@ -687,12 +977,25 @@ def upload_bundles_batch_to_hf(
     series_title: str = "",
     defer_index: bool = False,
     max_files_per_commit: int = 120,
+    chapters_per_zip: int = 0,
+    upload_telegram: bool = False,
 ) -> list[dict]:
     """
-    Uploads multiple chapter bundles into batched atomic HF commits (up to
-    `max_files_per_commit` files per commit) to eliminate per-chapter commit spam
-    and stay well under Hugging Face rate limits.
+    Uploads multiple chapter bundles into batched atomic HF commits, or packs them into
+    uncompressed ZIP_STORED multi-chapter archives when `chapters_per_zip > 0`.
     """
+    if chapters_per_zip and int(chapters_per_zip) > 0:
+        return upload_zip_bundles_to_hf(
+            bundles=bundles,
+            chapters_per_zip=int(chapters_per_zip),
+            repo_id=repo_id,
+            token=token,
+            path_in_repo=path_in_repo,
+            repo_type=repo_type,
+            series_title=series_title,
+            defer_index=defer_index,
+            upload_telegram=upload_telegram,
+        )
     token = token or os.getenv("HF_TOKEN")
     repo_id = repo_id or os.getenv("HF_REPO", "ausable14/DB")
     path_in_repo = path_in_repo if path_in_repo is not None else os.getenv("HF_FOLDER", "")
@@ -840,6 +1143,31 @@ def upload_bundle_to_hf(
     api = HfApi(token=token)
     clean_series = re.sub(r'[\/\\:\*\?"<>\|]', "_", series_title).strip() or "Novel"
 
+    if package_as_zip and not extra_files:
+        single_bundle = {
+            "audio_path": audio_path or video_path,
+            "cover_path": cover_path,
+            "subtitles_path": subtitles_path,
+            "timeline_path": timeline_path,
+            "srt_path": srt_path,
+            "lrc_path": lrc_path,
+            "chapter_range": chapter_range,
+            "series_title": series_title,
+            "extra_meta": extra_meta,
+        }
+        z_recs = upload_zip_bundles_to_hf(
+            bundles=[single_bundle],
+            chapters_per_zip=1,
+            repo_id=repo_id,
+            token=token,
+            path_in_repo=path_in_repo,
+            repo_type=repo_type,
+            series_title=series_title,
+            defer_index=defer_index,
+        )
+        z0 = z_recs[0] if z_recs else {}
+        return {"chapter_zip": z0, "all": z_recs}
+
     if package_as_zip:
         zip_range_tag = f"Chapters {chapter_range}" if chapter_range else "Compilation"
         zip_filename = f"{clean_series} - {zip_range_tag}.zip"
@@ -878,27 +1206,8 @@ def upload_bundle_to_hf(
         }
         new_records = [zip_record]
         records_by_role = {"chapter_zip": zip_record}
-        if cover_path and os.path.exists(cover_path):
-            cov_orig = os.path.basename(cover_path)
-            cov_fid, cov_disg = generate_disguised_name(cover_path)
-            remote_cov_path = f"{folder}/{cov_disg}" if folder else cov_disg
-            cov_mb = round(os.path.getsize(cover_path) / (1024 * 1024), 2)
-            api.upload_file(path_or_fileobj=cover_path, path_in_repo=remote_cov_path, repo_id=repo_id, repo_type=repo_type)
-            cov_rec = {
-                "id": cov_fid,
-                "role": "cover",
-                "original_name": cov_orig,
-                "disguised_name": cov_disg,
-                "path": remote_cov_path,
-                "size_mb": cov_mb,
-                "series": series_title,
-                "direct_url": f"https://huggingface.co/datasets/{repo_id}/resolve/main/{remote_cov_path}",
-                "download_url": f"{worker_url}/?repo={repo_id}&file={remote_cov_path}&name={urllib.parse.quote(cov_orig)}",
-                "uploaded_at": _utc_iso(),
-            }
-            new_records.append(cov_rec)
-            records_by_role["cover"] = cov_rec
-        _update_remote_indexes(api, repo_id, repo_type, token, folder, new_records)
+        if not defer_index:
+            _update_remote_indexes(api, repo_id, repo_type, token, folder, new_records)
         records_by_role["all"] = new_records
         return records_by_role
 
@@ -1109,21 +1418,257 @@ def purge_novel_chapters_on_hf(
     return {"novel": folder, "kept_records": len(kept_records), "deleted_files": len(delete_paths), "commits": commits}
 
 
+def repackage_novel_chapters_on_hf(
+    novel_name: str,
+    chapters_per_zip: int = 50,
+    repo_id: str = None,
+    token: str = None,
+    repo_type: str = "dataset",
+    upload_telegram: bool = False,
+    chapters_filter: str = None,
+    work_dir: str = None,
+) -> dict:
+    """
+    Repackages existing individually uploaded HF chapter files into uncompressed `ZIP_STORED`
+    multi-chapter archives (`chapters_per_zip` per ZIP), optionally uploads each ZIP bundle to
+    Telegram, updates `<Novel>/db.json` atomically, and deletes the superseded loose `.dat` files.
+    """
+    import concurrent.futures
+
+    token = token or os.getenv("HF_TOKEN")
+    repo_id = repo_id or os.getenv("HF_REPO", "ausable14/DB")
+    folder = (novel_name or "").strip().strip("/")
+    if not folder:
+        raise ValueError("novel_name must be a non-empty folder name.")
+    if not token:
+        raise ValueError("HF_TOKEN is required.")
+    if HfApi is None:
+        raise ImportError("huggingface_hub package is not installed.")
+
+    allowed_chs = None
+    if chapters_filter:
+        allowed_chs = set()
+        for tok in str(chapters_filter).split(","):
+            tok = tok.strip()
+            if "-" in tok:
+                a, b = tok.split("-", 1)
+                allowed_chs.update(range(int(a), int(b) + 1))
+            elif tok.isdigit():
+                allowed_chs.add(int(tok))
+
+    api = HfApi(token=token)
+    db_filename = f"{folder}/db.json"
+    db_local = _hf_call_with_backoff(
+        hf_hub_download, repo_id=repo_id, filename=db_filename, repo_type=repo_type, token=token, force_download=True, label="HF dl db.json"
+    )
+    with open(db_local, "r", encoding="utf-8") as f:
+        existing_records = json.load(f)
+    if not isinstance(existing_records, list):
+        existing_records = []
+
+    def _stem_of(name: str) -> str:
+        base = re.sub(r"(_subtitles\.(?:srt|lrc|json)|_cover\.(?:jpg|jpeg|png|webp)|_timeline\.json|\.(?:opus|mp3|m4a|m4b|ogg|srt|lrc|json|jpg|jpeg|png|webp))$", "", name or "", flags=re.I)
+        return base.strip().lower()
+
+    def _ch_of(rec: dict) -> int | None:
+        chs = rec.get("chapters")
+        if isinstance(chs, list) and len(chs) == 1:
+            return int(chs[0])
+        m = re.search(r"Chapter\s*0*(\d+)", str(rec.get("original_name") or ""), re.I)
+        return int(m.group(1)) if m else None
+
+    by_stem = {}
+    by_ch = {}
+    series_keep_paths = set()
+    for r in existing_records:
+        if not isinstance(r, dict):
+            continue
+        role = r.get("role", "")
+        if role in ("series_cover", "series_poster", "chapter_zip"):
+            if r.get("path"):
+                series_keep_paths.add(r["path"])
+            continue
+        orig = str(r.get("original_name") or "")
+        st = _stem_of(orig)
+        if st:
+            by_stem.setdefault(st, []).append(r)
+        ch = _ch_of(r)
+        if ch is not None:
+            by_ch.setdefault(ch, []).append(r)
+
+    # Collect chapters that currently have individual audio records
+    ch_items = []
+    for r in existing_records:
+        if not isinstance(r, dict):
+            continue
+        orig = str(r.get("original_name") or "").lower()
+        role = r.get("role", "")
+        if role == "chapter_zip" or not (role in ("chapter_audio", "audio") or orig.endswith((".opus", ".mp3", ".m4a", ".m4b"))):
+            continue
+        ch = _ch_of(r)
+        if ch is None:
+            continue
+        if allowed_chs is not None and ch not in allowed_chs:
+            continue
+        stem = _stem_of(r.get("original_name", ""))
+        group_recs = list(by_stem.get(stem) or [])
+        if r not in group_recs:
+            group_recs.append(r)
+        # Fallback match any same-chapter companion missing from stem group
+        present_roles = {x.get("role") for x in group_recs}
+        for cand in by_ch.get(ch, []):
+            if cand not in group_recs and cand.get("role") not in present_roles:
+                group_recs.append(cand)
+        ch_items.append((ch, r, group_recs))
+
+    ch_items.sort(key=lambda x: x[0])
+    # Deduplicate same chapter keeping first/newest matching DB order
+    seen_chs = set()
+    unique_items = []
+    for ch, aud_r, grp in ch_items:
+        if ch not in seen_chs:
+            seen_chs.add(ch)
+            unique_items.append((ch, aud_r, grp))
+
+    if not unique_items:
+        return {"novel": folder, "zips_created": 0, "chapters_repackaged": 0, "deleted_files": 0}
+
+    chunk_sz = max(1, int(chapters_per_zip or 50))
+    root_tmp = work_dir or tempfile.mkdtemp(prefix="repack_hf_")
+    os.makedirs(root_tmp, exist_ok=True)
+    cleanup_root = work_dir is None
+    total_zips = 0
+    total_chapters = 0
+    total_deleted = 0
+
+    try:
+        for i in range(0, len(unique_items), chunk_sz):
+            chunk = unique_items[i : i + chunk_sz]
+            chunk_dir = os.path.join(root_tmp, f"chunk_{i // chunk_sz + 1}")
+            os.makedirs(chunk_dir, exist_ok=True)
+            dl_tasks = {}
+            for ch, aud_r, grp in chunk:
+                for gr in grp:
+                    rp = gr.get("path")
+                    on = gr.get("original_name")
+                    if rp and on and rp not in dl_tasks:
+                        dl_tasks[rp] = os.path.join(chunk_dir, on)
+
+            def _dl_one(item):
+                rp, dest = item
+                lp = _hf_call_with_backoff(
+                    hf_hub_download, repo_id=repo_id, filename=rp, repo_type=repo_type, token=token, label=f"HF dl {os.path.basename(dest)}"
+                )
+                shutil.copy2(lp, dest)
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+                list(pool.map(_dl_one, dl_tasks.items()))
+
+            bundles = []
+            remove_paths = set()
+            for ch, aud_r, grp in chunk:
+                b = {"chapter_range": str(ch), "series_title": folder, "extra_meta": {}}
+                for k in ("duration_sec", "source_part", "stitched"):
+                    if aud_r.get(k) is not None:
+                        b["extra_meta"][k] = aud_r[k]
+                for gr in grp:
+                    rp = gr.get("path")
+                    on = gr.get("original_name") or ""
+                    local_f = os.path.join(chunk_dir, on)
+                    if rp and rp not in series_keep_paths:
+                        remove_paths.add(rp)
+                    if not os.path.exists(local_f):
+                        continue
+                    role = gr.get("role", "")
+                    ol = on.lower()
+                    if role in ("chapter_audio", "audio") or ol.endswith((".opus", ".mp3", ".m4a", ".m4b")):
+                        b["audio_path"] = local_f
+                    elif role == "cover" or ol.endswith(("_cover.webp", "_cover.jpg", "_cover.png")):
+                        b["cover_path"] = local_f
+                    elif role == "subtitles" or ol.endswith("_subtitles.json"):
+                        b["subtitles_path"] = local_f
+                    elif role == "timeline" or ol.endswith("_timeline.json"):
+                        b["timeline_path"] = local_f
+                    elif role == "srt" or ol.endswith(".srt"):
+                        b["srt_path"] = local_f
+                    elif role == "lrc" or ol.endswith(".lrc"):
+                        b["lrc_path"] = local_f
+                if b.get("audio_path"):
+                    bundles.append(b)
+
+            new_zips = upload_zip_bundles_to_hf(
+                bundles=bundles,
+                chapters_per_zip=len(bundles),
+                repo_id=repo_id,
+                token=token,
+                path_in_repo=folder,
+                repo_type=repo_type,
+                series_title=folder,
+                defer_index=True,
+                upload_telegram=upload_telegram,
+                work_dir=chunk_dir,
+            )
+            if new_zips:
+                _update_remote_indexes(api, repo_id, repo_type, token, folder, new_zips, remove_paths=remove_paths)
+                for z in new_zips:
+                    if z.get("path"):
+                        series_keep_paths.add(z["path"])
+                del_list = sorted(p for p in remove_paths if p not in series_keep_paths)
+                del_chunk_sz = 250
+                if del_list:
+                    if CommitOperationDelete is not None and callable(getattr(api, "create_commit", None)):
+                        for d_i in range(0, len(del_list), del_chunk_sz):
+                            sub_del = del_list[d_i : d_i + del_chunk_sz]
+                            ops = [CommitOperationDelete(path_in_repo=p) for p in sub_del]
+                            _hf_commit_operations(api, repo_id, repo_type, ops, f"Remove {len(sub_del)} repackaged individual files from {folder}")
+                    else:
+                        for p in del_list:
+                            _hf_call_with_backoff(api.delete_file, path_in_repo=p, repo_id=repo_id, repo_type=repo_type, label=f"HF del {os.path.basename(p)}")
+                    total_deleted += len(del_list)
+                total_zips += len(new_zips)
+                total_chapters += len(bundles)
+
+            shutil.rmtree(chunk_dir, ignore_errors=True)
+    finally:
+        if cleanup_root and os.path.exists(root_tmp):
+            shutil.rmtree(root_tmp, ignore_errors=True)
+
+    return {
+        "novel": folder,
+        "zips_created": total_zips,
+        "chapters_repackaged": total_chapters,
+        "deleted_files": total_deleted,
+    }
+
+
 if __name__ == "__main__":
     import argparse
 
-    parser = argparse.ArgumentParser(description="Upload or purge files in Hugging Face dataset repo.")
+    parser = argparse.ArgumentParser(description="Upload, repackage, or purge files in Hugging Face dataset repo.")
     parser.add_argument("file", nargs="?", help="File to upload")
     parser.add_argument("--repo", default=os.getenv("HF_REPO", "ausable14/DB"), help="HF Repo ID")
     parser.add_argument("--folder", default=os.getenv("HF_FOLDER", ""), help="Folder path inside repo")
     parser.add_argument("--purge-chapters", metavar="NOVEL", help="Delete all uploaded chapter blobs and chapter records inside NOVEL/ on HF while keeping series cover/poster")
+    parser.add_argument("--repackage-zips", metavar="NOVEL", help="Repackage individual HF chapter files into bundled ZIP_STORED archives")
+    parser.add_argument("--chapters-per-zip", type=int, default=50, help="Chapters per bundled ZIP archive (default: 50)")
+    parser.add_argument("--chapters", help="Optional chapter filter for --repackage-zips (e.g. 1-200)")
+    parser.add_argument("--upload-telegram", action="store_true", help="Also upload created ZIP bundle(s) to Telegram")
     args = parser.parse_args()
 
     if args.purge_chapters:
         res = purge_novel_chapters_on_hf(args.purge_chapters, repo_id=args.repo)
         print(json.dumps(res, indent=2))
+    elif args.repackage_zips:
+        res = repackage_novel_chapters_on_hf(
+            args.repackage_zips,
+            chapters_per_zip=args.chapters_per_zip,
+            repo_id=args.repo,
+            upload_telegram=args.upload_telegram,
+            chapters_filter=args.chapters,
+        )
+        print(json.dumps(res, indent=2))
     elif args.file:
         record = upload_to_hf(args.file, repo_id=args.repo, path_in_repo=args.folder)
         print(json.dumps(record, indent=2))
     else:
-        parser.error("Provide a file to upload or --purge-chapters NOVEL")
+        parser.error("Provide a file to upload, --repackage-zips NOVEL, or --purge-chapters NOVEL")

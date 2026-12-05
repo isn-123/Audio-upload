@@ -31,6 +31,7 @@ from audio_utils import (
     stitch_audio,
 )
 from audiobook_generator import generate_cover_image
+from hf_uploader import package_chapters_bundle_into_zip, upload_zip_bundles_to_hf
 from telegram_tracker import notify_hf_complete, notify_job_start, notify_progress, notify_telegram_complete
 from telegram_uploader import (
     bundle_to_output,
@@ -40,6 +41,7 @@ from telegram_uploader import (
     send_telegram_file,
     send_telegram_message,
     send_telegram_photo,
+    send_zip_bundle_to_telegram,
 )
 
 CONFIG_FILE = "config.json"
@@ -487,7 +489,8 @@ def process_single_chapter(
     force_tts: bool = False,
     package_zip: bool = False,
     gen_flags: list = None,
-) -> bool:
+    defer_upload: bool = False,
+):
     """Synthesizes, masters, tags, and uploads a single chapter audio bundle."""
     upload_target = (upload_target or "hf").lower().strip()
     config = load_config()
@@ -550,6 +553,26 @@ def process_single_chapter(
             series_title=series_title,
             chapter_range=str(ch_num),
         )
+
+        if defer_upload:
+            return {
+                "audio_path": os.path.abspath(audio_path),
+                "cover_path": os.path.abspath(cover_path) if cover_path else None,
+                "subtitles_path": os.path.abspath(subtitles_path) if subtitles_path else None,
+                "timeline_path": timeline_path,
+                "srt_path": prep.get("srt"),
+                "lrc_path": prep.get("lrc"),
+                "chapter_range": str(ch_num),
+                "series_title": series_title,
+                "extra_meta": {
+                    "chapters": [ch_num],
+                    "chapter_number": ch_num,
+                    "title": chapters_timeline[0]["title"],
+                    "duration_sec": round(float(dur or 0.0), 3),
+                    "author": "" if resolved_author == "Author" else resolved_author,
+                },
+                "_input_file": input_file,
+            }
 
         notify_progress(3, f"Uploading to {upload_target.upper()}", 85, f"Chapter {ch_num} -> {upload_target.upper()}", force=True)
         ok = dispatch_upload(
@@ -846,6 +869,85 @@ def group_chapters_smartly(files: list, base_size: int = 10, exact: bool = False
     return all_batches
 
 
+def _finalize_deferred_bundles(
+    deferred_bundles: list[dict],
+    chapters_per_zip: int,
+    upload_target: str,
+    upload_telegram: bool,
+) -> bool:
+    """Packages collected single-chapter bundles into uncompressed ZIP archives and uploads them."""
+    if not deferred_bundles:
+        return True
+
+    deferred_bundles.sort(
+        key=lambda b: (0, int(str(b.get("chapter_range", ""))))
+        if str(b.get("chapter_range", "")).isdigit()
+        else (1, str(b.get("chapter_range", "")))
+    )
+    series_title = deferred_bundles[0].get("series_title") or "Novel"
+    clean_series = re.sub(r'[\\/:*?"<>|]+', "_", series_title).strip() or "Novel"
+
+    if upload_target in ("hf", "huggingface"):
+        recs = upload_zip_bundles_to_hf(
+            bundles=deferred_bundles,
+            chapters_per_zip=chapters_per_zip,
+            path_in_repo=series_title,
+            series_title=series_title,
+            upload_telegram=upload_telegram,
+        )
+        ok = bool(recs)
+        if ok:
+            to_complete = [
+                b["_input_file"]
+                for b in deferred_bundles
+                if b.get("_input_file") and os.path.dirname(os.path.abspath(b["_input_file"])).endswith("chapters")
+            ]
+            _move_to_completed(to_complete)
+        return ok
+
+    if upload_target in ("telegram", "tg"):
+        all_ok = True
+        eff_cpz = max(1, int(chapters_per_zip or len(deferred_bundles)))
+        for idx in range(0, len(deferred_bundles), eff_cpz):
+            chunk = deferred_bundles[idx : idx + eff_cpz]
+            nums = [int(b["chapter_range"]) for b in chunk if str(b.get("chapter_range", "")).isdigit()]
+            rng = f"{min(nums)}-{max(nums)}" if len(nums) > 1 else (str(nums[0]) if nums else str(idx + 1))
+            zip_out = os.path.abspath(f"{clean_series} - Chapters {rng}.zip")
+            _, entries = package_chapters_bundle_into_zip(
+                zip_output_path=zip_out,
+                bundles=chunk,
+                series_title=series_title,
+                chapter_range=rng,
+            )
+            thumb = next((b.get("cover_path") for b in chunk if b.get("cover_path") and os.path.exists(b["cover_path"])), None)
+            try:
+                ok = send_zip_bundle_to_telegram(
+                    zip_path=zip_out,
+                    series_title=series_title,
+                    chapter_range=rng,
+                    chapters_count=len(entries) or len(chunk),
+                    thumb_path=thumb,
+                )
+            finally:
+                if os.path.exists(zip_out):
+                    try:
+                        os.remove(zip_out)
+                    except Exception:
+                        pass
+            if ok:
+                to_complete = [
+                    b["_input_file"]
+                    for b in chunk
+                    if b.get("_input_file") and os.path.dirname(os.path.abspath(b["_input_file"])).endswith("chapters")
+                ]
+                _move_to_completed(to_complete)
+            else:
+                all_ok = False
+        return all_ok
+
+    return False
+
+
 def main():
     config = load_config()
 
@@ -854,7 +956,9 @@ def main():
     parser.add_argument("-s", "--speed", type=float, help="Speech speed multiplier.")
     parser.add_argument("-t", "--threads", type=int, help="Parallel TTS worker threads.")
     parser.add_argument("--chapters-per-video", "--chapters-per-batch", dest="chapters_per_batch", type=int, default=None, help="Chapters to combine per audio compilation.")
-    parser.add_argument("--chapters-per-zip", type=int, default=10, help="Default batch size when packaging for HF.")
+    parser.add_argument("--chapters-per-zip", type=int, default=None, help="Chapters per uncompressed ZIP bundle (default from config.json, 0 = upload loose per-chapter files).")
+    parser.add_argument("--no-zip", action="store_const", const=0, dest="chapters_per_zip", help="Disable ZIP bundling and upload loose chapter files.")
+    parser.add_argument("--upload-telegram", action="store_true", help="Also upload created multi-chapter ZIP bundles to Telegram.")
     parser.add_argument("--upload-target", "--target", "--dest", default=os.getenv("UPLOAD_TARGET") or config.get("upload_target", "hf"), choices=["hf", "huggingface", "telegram", "tg", "none", "patreon", "local"], help="Upload destination target.")
     parser.add_argument("--runner-id", type=int, default=int(os.environ.get("RUNNER_ID", "1")), help="Runner ID for parallel execution.")
     parser.add_argument("--batch-label", default=os.environ.get("BATCH_LABEL", ""), help="Batch label (e.g. 1/2).")
@@ -881,6 +985,10 @@ def main():
     speed = args.speed or config.get("speed", 1.0)
     threads = args.threads or config.get("threads", 16)
     upload_target = (args.upload_target or "hf").lower().strip()
+    eff_cpz = int(config.get("chapters_per_zip", 50) if args.chapters_per_zip is None else max(0, args.chapters_per_zip))
+    has_tg_creds = bool((os.getenv("TELEGRAM_BOT_TOKEN") or "").strip() and (os.getenv("TELEGRAM_CHAT_ID") or "").strip())
+    upload_tg = bool(args.upload_telegram or has_tg_creds)
+    use_zip_batch = bool(eff_cpz > 0 and upload_target in ("hf", "huggingface", "telegram", "tg"))
 
     gen_flags = []
     if args.align:
@@ -957,8 +1065,7 @@ def main():
 
             def _run_one(item):
                 b_idx, ch_file = item
-                return process_single_chapter(
-                    ch_file,
+                kwargs = dict(
                     threads=threads,
                     speed=speed,
                     upload_target=upload_target,
@@ -968,13 +1075,23 @@ def main():
                     package_zip=args.package_zip,
                     gen_flags=gen_flags,
                 )
+                if use_zip_batch:
+                    kwargs["defer_upload"] = True
+                return process_single_chapter(ch_file, **kwargs)
 
+            deferred_bundles = []
             with concurrent.futures.ThreadPoolExecutor(max_workers=chapter_workers) as ch_pool:
                 futs = [ch_pool.submit(_run_one, (b_idx, b[0])) for b_idx, b in enumerate(batches, start=1)]
                 for fut in concurrent.futures.as_completed(futs):
-                    if not fut.result():
+                    res = fut.result()
+                    if isinstance(res, dict):
+                        deferred_bundles.append(res)
+                    elif not res:
                         print("[!] One chapter job reported failure.", flush=True)
+            if use_zip_batch and deferred_bundles:
+                _finalize_deferred_bundles(deferred_bundles, eff_cpz, upload_target, upload_tg)
         else:
+            deferred_single_bundles = []
             for b_idx, batch in enumerate(batches, start=1):
                 print(f"\n▶ Starting Audio Batch {b_idx}/{len(batches)} ({len(batch)} chapters)...", flush=True)
                 if len(batch) > 1:
@@ -988,12 +1105,11 @@ def main():
                         part_num=part_num,
                         total_parts=total_parts,
                         force_tts=args.force_tts,
-                        package_zip=args.package_zip,
+                        package_zip=args.package_zip or use_zip_batch,
                         gen_flags=gen_flags,
                     )
                 else:
-                    process_single_chapter(
-                        batch[0],
+                    kwargs = dict(
                         threads=threads,
                         speed=speed,
                         upload_target=upload_target,
@@ -1003,6 +1119,13 @@ def main():
                         package_zip=args.package_zip,
                         gen_flags=gen_flags,
                     )
+                    if use_zip_batch:
+                        kwargs["defer_upload"] = True
+                    res = process_single_chapter(batch[0], **kwargs)
+                    if isinstance(res, dict):
+                        deferred_single_bundles.append(res)
+            if use_zip_batch and deferred_single_bundles:
+                _finalize_deferred_bundles(deferred_single_bundles, eff_cpz, upload_target, upload_tg)
     else:
         process_single_chapter(
             input_path,
@@ -1012,7 +1135,7 @@ def main():
             runner_id=runner_id,
             batch_label=batch_label,
             force_tts=args.force_tts,
-            package_zip=args.package_zip,
+            package_zip=args.package_zip or use_zip_batch,
             gen_flags=gen_flags,
         )
 

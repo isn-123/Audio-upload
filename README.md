@@ -21,8 +21,11 @@ An automated Python suite that extracts Web Novels and Light Novels from Google 
 # Extract next scheduled chapters from GDrive / local ZIP
 python3 extract_novel_chapters.py
 
-# Synthesize, master, tag, and upload to Hugging Face (default)
-python3 generate_and_upload.py -i ./chapters/ --upload-target hf
+# Synthesize, master, tag, and upload in bundled 50-chapter ZIP_STORED archives to Hugging Face (default)
+python3 generate_and_upload.py -i ./chapters/ --upload-target hf --chapters-per-zip 50
+
+# Repackage existing loose HF chapter blobs into 50-chapter ZIPs & send to Telegram
+python3 hf_uploader.py --repackage-zips "Lord of the Mysteries" --chapters-per-zip 50 --upload-telegram
 ```
 
 ### Direct Generator CLI
@@ -61,13 +64,13 @@ Configure these in **Settings → Secrets and variables → Actions** before run
 - `audio_mastering.py` — Chunk validation, non-destructive WAV assembly (`trim_silence=False`, `chunk_crossfade_ms=0.0`, `apply_loudnorm=False` by default to match `YouTube-upload` dynamics & pauses), `0.38s` `paragraph_pause_sec` for multi-chunk boundaries, optional inter-chunk RMS safety balancing, Whisper alignment
 - `audio_utils.py` — Duration probing, lossless audio stitching, SRT/LRC generation, chapter & WebP/JPEG cover embedding
 - `ambient_mixer.py` — Optional EQ-shaped rain/thunder ambient mixer (`normalize=0`)
-- `generate_and_upload.py` — Chapter-by-chapter batch orchestrator (`chapter_by_chapter: true`, `chapters_per_batch=1` default, concurrent multi-chapter synthesis with locked index updates) & release dispatcher (`hf`, `telegram`, `none`)
+- `generate_and_upload.py` — Chapter-by-chapter batch orchestrator (`chapter_by_chapter: true`, `chapters_per_batch=1` default, concurrent multi-chapter synthesis with `--chapters-per-zip` / `--no-zip` / `--upload-telegram` uncompressed ZIP bundling) & release dispatcher (`hf`, `telegram`, `none`)
 - `stitch_and_upload.py` — Multi-runner audio part stitcher
 - `extract_novel_chapters.py`, `novel_info_manager.py`, `matrix_scheduler.py` — GDrive (hierarchical `Audio/|Chapters/|Metadata/` + flat folders, with exponential-backoff retries on transient TLS/network timeouts) and local ZIP chapter/font/asset ingestion & `state.json` scheduler
-- `reconstruct_audiobooks.py` — Resumable existing-audiobook reconstructor with default `--split-chapters` chapter-by-chapter extraction (`--from-audit` to reuse saved `chapter_timeline` & `excluded_spans` without re-running Whisper, `--require-cached-audit` to enforce zero Whisper calls on uncached parts, `--chapters` / `--max-chapters` daily batch controls, cross-part/cross-slice boundary chapter stitching, `--stitch-hf-pair` explicit HF fragment repair, Whisper `temperature=0.0, language="en"` speedup, boundary-snapped to Whisper chapter pauses, batched HF commits via `upload_bundles_batch_to_hf`), silence/corruption detector, and alignment auditor
+- `reconstruct_audiobooks.py` — Resumable existing-audiobook reconstructor with default `--split-chapters` chapter-by-chapter extraction (`--from-audit` to reuse saved `chapter_timeline` & `excluded_spans` without re-running Whisper, `--require-cached-audit` to enforce zero Whisper calls on uncached parts, `--chapters` / `--max-chapters` daily batch controls, `--chapters-per-zip` / `--upload-telegram` multi-chapter `ZIP_STORED` bundling across parts, cross-part/cross-slice boundary chapter stitching, `--stitch-hf-pair` explicit HF fragment repair, Whisper `temperature=0.0, language="en"` speedup, boundary-snapped to Whisper chapter pauses), silence/corruption detector, and alignment auditor
 - `audits/lotm_precomputed.json` — Verified cached timestamp timelines & skip/intro exclusions for `Lord of the Mysteries` Parts 1–21 (Chapters 1–615, 634–847, 850–915) for zero-Whisper splitting
 - `optimize_hf_images.py` — Idempotent one-time Hugging Face image WebP optimizer preserving references & verifying replacements
 - `trigger_novels_stream_sync.py` — NovelsStream `/api/ext/sync` trigger & job-status poller (`--per-novel`, `--split-operations`, `--stall-timeout`, `--sync-fallback` with transient `409 Conflict` lock retries, uses `NOVELS_STREAM_API_KEY` env secret)
-- `hf_uploader.py`, `telegram_uploader.py`, `telegram_tracker.py`, `telegram_bot.py` — Delivery & monitoring integrations (`hf_uploader.py` includes `--purge-chapters NOVEL` batched HF chapter cleanup)
+- `hf_uploader.py`, `telegram_uploader.py`, `telegram_tracker.py`, `telegram_bot.py` — Delivery & monitoring integrations (`hf_uploader.py` builds uncompressed `ZIP_STORED` bundles with exact local-header byte offsets, `chapter_zip` `db.json`/`manifest.json` index records, `--repackage-zips NOVEL`, and `--purge-chapters NOVEL`; `telegram_uploader.py` adds `send_zip_bundle_to_telegram`)
 - `trigger_kaggle.py`, `kaggle_notebook/audio-mega-pipeline.ipynb` — Kaggle CPU/GPU runner launcher
-- `.github/workflows/` — `run_on_kaggle.yml`, `audiobook_pipeline.yml`, `process_missed_chapters.yml`, `optimize_hf_images.yml`, `lotm_daily_batch.yml` (automated daily 100-chapter zero-Whisper LOTM batch upload & `audiobook_metadata`/`audiobook_resources`/`covers` sync, with `sync_only`), `reconstruct_and_sync.yml` (`chapters`, `max_chapters`, `require_cached_audit`, `use_kaggle_gpu`, `wait_for_kaggle` fire-and-forget toggle, `attach_kaggle`, `parts=sync-only`, `stitch_hf_pairs`), `ci.yml`
+- `.github/workflows/` — `run_on_kaggle.yml`, `audiobook_pipeline.yml`, `process_missed_chapters.yml`, `optimize_hf_images.yml`, `lotm_daily_batch.yml` (automated daily 100-chapter zero-Whisper LOTM 50-ch ZIP upload + Telegram delivery & `audiobook_metadata`/`audiobook_resources`/`covers` sync, with `repackage_existing_zips`, `chapters_per_zip`, `upload_telegram`, `sync_only`), `reconstruct_and_sync.yml` (`chapters`, `max_chapters`, `chapters_per_zip`, `upload_telegram`, `require_cached_audit`, `use_kaggle_gpu`, `wait_for_kaggle`, `attach_kaggle`, `parts=sync-only`, `stitch_hf_pairs`), `ci.yml`

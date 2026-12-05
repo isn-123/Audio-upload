@@ -27,6 +27,20 @@ on:
         required: false
         type: boolean
         default: false
+      chapters_per_zip:
+        description: 'Chapters per uncompressed ZIP bundle (default: 50, 0 = loose individual files)'
+        required: false
+        default: '50'
+      upload_telegram:
+        description: 'Also upload created multi-chapter ZIP bundles to Telegram'
+        required: false
+        type: boolean
+        default: true
+      repackage_existing_zips:
+        description: 'Repackage existing loose LOTM chapters on HF into bundled ZIPs first'
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: lotm-daily-batch
@@ -49,15 +63,53 @@ jobs:
           sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core libwebp-dev
           pip install -r requirements.txt
 
+      - name: Repackage Existing Loose LOTM Chapters on HF into ZIP Bundles
+        if: ${{ github.event.inputs.sync_only != 'true' && github.event.inputs.repackage_existing_zips == 'true' }}
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_REPO: ausable14/DB
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          INPUT_CHAPTERS: ${{ github.event.inputs.chapters || '' }}
+          INPUT_CPZ: ${{ github.event.inputs.chapters_per_zip || '50' }}
+          INPUT_UPLOAD_TG: ${{ github.event.inputs.upload_telegram || 'true' }}
+        run: |
+          mkdir -p artifacts_out
+          CMD=(
+            python3 -u hf_uploader.py
+            --repackage-zips "Lord of the Mysteries"
+            --chapters-per-zip "$INPUT_CPZ"
+          )
+          if [ -n "$INPUT_CHAPTERS" ]; then
+            CMD+=(--chapters "$INPUT_CHAPTERS")
+          fi
+          if [ "$INPUT_UPLOAD_TG" = "true" ]; then
+            CMD+=(--upload-telegram)
+          fi
+          "${CMD[@]}"
+          echo "1" > artifacts_out/repackaged.flag
+
       - name: Split & Upload Next Cached LOTM Batch (No Whisper)
-        if: ${{ github.event.inputs.sync_only != 'true' }}
+        if: ${{ github.event.inputs.sync_only != 'true' && github.event.inputs.max_chapters != '0' }}
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           GH_PAT: ${{ secrets.GH_PAT }}
           HF_REPO: ausable14/DB
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
           INPUT_CHAPTERS: ${{ github.event.inputs.chapters || '' }}
           INPUT_MAX_CHAPTERS: ${{ github.event.inputs.max_chapters || '100' }}
           INPUT_PARTS: ${{ github.event.inputs.parts || '' }}
+          INPUT_CPZ: ${{ github.event.inputs.chapters_per_zip || '50' }}
+          INPUT_UPLOAD_TG: ${{ github.event.inputs.upload_telegram || 'true' }}
         run: |
           mkdir -p artifacts_out
           CMD=(
@@ -65,8 +117,12 @@ jobs:
             --novel "Lord of the Mysteries"
             --from-audit audits/lotm_precomputed.json
             --require-cached-audit
+            --chapters-per-zip "$INPUT_CPZ"
             --audit-out artifacts_out/lotm_batch_audit.json
           )
+          if [ "$INPUT_UPLOAD_TG" = "true" ]; then
+            CMD+=(--upload-telegram)
+          fi
           if [ -n "$INPUT_PARTS" ]; then
             CMD+=(--parts "$INPUT_PARTS")
           fi
@@ -88,7 +144,9 @@ jobs:
               with open(audit_p, "r", encoding="utf-8") as f:
                   data = json.load(f)
               uploaded = sum(int(p.get("chapter_files_generated", 0)) for p in data.get("processed_parts", []))
-          print(f"Chapters uploaded in this batch: {uploaded}")
+          if os.path.exists("artifacts_out/repackaged.flag"):
+              uploaded = max(uploaded, 1)
+          print(f"Chapters uploaded/repackaged indicator: {uploaded}")
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
               out.write(f"uploaded={uploaded}\n")
           EOF
@@ -100,7 +158,7 @@ jobs:
         run: |
           python3 -u trigger_novels_stream_sync.py \
             --novels lord-of-the-mysteries \
-            --operations audiobook_metadata audiobook_resources covers \
+            --operations audiobook_metadata audiobook_resources chapter_content covers \
             --per-novel \
             --split-operations \
             --stall-timeout 120 \

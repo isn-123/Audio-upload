@@ -17,6 +17,7 @@
   "split_reconstructed_chapters": true,
   "chapters_per_video": 1,
   "chapters_per_batch": 1,
+  "chapters_per_zip": 50,
   "gdrive_novels_url": "https://gdrive-index-worker.cloud-dl.workers.dev/Novels",
   "default_tags": [
     "Audiobook",

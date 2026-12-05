@@ -550,6 +550,83 @@ def prepare_audio_metadata_and_companions(
     }
 
 
+def send_zip_bundle_to_telegram(
+    zip_path: str,
+    series_title: str = "",
+    chapter_range: str = "",
+    chapters_count: int = 0,
+    thumb_path: str = None,
+    hf_dl_url: str = "",
+    caption_extra: str = "",
+    chat_id=None,
+    token=None,
+) -> bool:
+    """
+    Uploads a bundled multi-chapter ZIP archive directly to Telegram (via Bot API <=50MB
+    or Pyrogram MTProto <=2GB) and posts an inline web/download fallback card if Pyrogram
+    MTProto credentials are unavailable for large ZIPs.
+    """
+    if not zip_path or not os.path.exists(zip_path):
+        return False
+
+    b_token, c_id = get_credentials(chat_id, token)
+    if not b_token or not c_id:
+        return False
+
+    zip_mb = round(os.path.getsize(zip_path) / (1024 * 1024), 2)
+    safe_series = html.escape(str(series_title or "Audiobook"))
+    safe_range = html.escape(str(chapter_range or ""))
+    ch_label = f"Chapters {safe_range}" if safe_range else "Bundle"
+    cnt_str = f" · {int(chapters_count)} chapters" if chapters_count else ""
+    cap = (
+        f"🗂️ <b>{safe_series} — {ch_label}</b>\n"
+        f"📦 {zip_mb} MB (Uncompressed ZIP Pack{cnt_str})"
+    )
+    if caption_extra:
+        cap += f"\n{caption_extra}"
+
+    tg_thumb = thumb_path
+    tmp_jpg_thumb = None
+    if thumb_path and os.path.exists(thumb_path) and not thumb_path.lower().endswith((".jpg", ".jpeg")):
+        try:
+            from PIL import Image
+            tmp_jpg_thumb = f"{os.path.splitext(thumb_path)[0]}_tgthumb_{os.getpid()}.jpg"
+            with Image.open(thumb_path) as im:
+                im.convert("RGB").resize((320, int(320 * im.height / max(1, im.width))), Image.Resampling.LANCZOS).save(tmp_jpg_thumb, "JPEG", quality=85)
+            tg_thumb = tmp_jpg_thumb
+        except Exception:
+            tg_thumb = None
+
+    try:
+        delivered = send_telegram_file(
+            zip_path,
+            caption=cap[:1024],
+            chat_id=c_id,
+            token=b_token,
+            thumb_path=tg_thumb,
+        )
+    finally:
+        if tmp_jpg_thumb and os.path.exists(tmp_jpg_thumb):
+            try:
+                os.remove(tmp_jpg_thumb)
+            except Exception:
+                pass
+
+    if not delivered and hf_dl_url:
+        buttons = [
+            [{"text": f"📦 Download {ch_label} ZIP ({zip_mb} MB)", "url": hf_dl_url}],
+            [{"text": "🌐 Web Player", "url": "https://novelstream.site"}],
+        ]
+        return send_telegram_message(
+            cap + "\n<i>Direct Telegram upload skipped (&gt;50 MB without MTProto).</i>",
+            chat_id=c_id,
+            token=b_token,
+            reply_markup={"inline_keyboard": buttons},
+            disable_web_page_preview=True,
+        )
+    return delivered
+
+
 def notify_patreon_ready(
     novel_title: str,
     chapter_range: str,

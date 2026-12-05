@@ -76,6 +76,15 @@ on:
         required: false
         type: boolean
         default: false
+      chapters_per_zip:
+        description: 'Chapters per uncompressed ZIP bundle (default: 50, 0 = loose individual files)'
+        required: false
+        default: '50'
+      upload_telegram:
+        description: 'Also upload created multi-chapter ZIP bundles to Telegram'
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   plan-slices:
@@ -199,11 +208,20 @@ jobs:
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           GH_PAT: ${{ secrets.GH_PAT }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
           HF_REPO: ausable14/DB
           DEFER_HF_INDEX: '1'
         run: |
           mkdir -p artifacts_out
-          CMD="python3 -u reconstruct_audiobooks.py --novel \"${{ matrix.slice.novel }}\" --parts \"${{ matrix.slice.parts }}\" --whisper-model \"${{ github.event.inputs.whisper_model || 'tiny.en' }}\" --defer-index --records-out \"artifacts_out/records_${{ matrix.slice.slug }}.json\" --audit-out \"artifacts_out/audit_${{ matrix.slice.slug }}.json\""
+          CMD="python3 -u reconstruct_audiobooks.py --novel \"${{ matrix.slice.novel }}\" --parts \"${{ matrix.slice.parts }}\" --whisper-model \"${{ github.event.inputs.whisper_model || 'tiny.en' }}\" --chapters-per-zip \"${{ github.event.inputs.chapters_per_zip || '50' }}\" --defer-index --records-out \"artifacts_out/records_${{ matrix.slice.slug }}.json\" --audit-out \"artifacts_out/audit_${{ matrix.slice.slug }}.json\""
+          if [ "${{ github.event.inputs.upload_telegram }}" = "true" ]; then
+            CMD="$CMD --upload-telegram"
+          fi
           if [ "${{ matrix.slice.novel }}" = "Lord of the Mysteries" ] && [ -n "${{ github.event.inputs.chapters_zip_url }}" ]; then
             CMD="$CMD --chapters-zip \"${{ github.event.inputs.chapters_zip_url }}\""
           fi
@@ -317,7 +335,7 @@ jobs:
           fi
           python3 -u trigger_novels_stream_sync.py \
             --novels $SYNC_IDS \
-            --operations audiobook_metadata audiobook_resources covers \
+            --operations audiobook_metadata audiobook_resources chapter_content covers \
             --per-novel \
             --split-operations \
             --stall-timeout 120 \
