@@ -55,6 +55,11 @@ on:
         required: false
         type: boolean
         default: false
+      trigger_sync:
+        description: '🔄 Sync uploaded chapters to NovelsStream automatically'
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -129,6 +134,8 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_REPO: ${{ secrets.HF_REPO || 'ausable14/DB' }}
           HF_FOLDER: ${{ secrets.HF_FOLDER || '' }}
+          NOVELS_STREAM_API_KEY: ${{ secrets.NOVELS_STREAM_API_KEY }}
+          TRIGGER_SYNC: ${{ github.event.inputs.trigger_sync || 'true' }}
           TG_API_ID: ${{ secrets.TG_API_ID }}
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
           TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
@@ -149,6 +156,10 @@ jobs:
           if [ "${{ github.event.inputs.use_gpu }}" = "true" ]; then
             GPU_FLAG="--gpu"
           fi
+          SYNC_FLAG=""
+          if [ "${{ github.event.inputs.trigger_sync }}" = "false" ]; then
+            SYNC_FLAG="--no-sync"
+          fi
 
           python3 trigger_kaggle.py \
             --runner-id "${{ matrix.runner_id }}" \
@@ -162,7 +173,8 @@ jobs:
             --total-parts "${{ matrix.total_parts || 1 }}" \
             --full-chapter-range "${{ matrix.full_chapter_range || matrix.chapters }}" \
             --final-target "$TARGET" \
-            $GPU_FLAG
+            $GPU_FLAG \
+            $SYNC_FLAG
 
   advance-state-pointers:
     name: 💾 Auto-Advance state.json Pointers

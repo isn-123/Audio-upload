@@ -676,6 +676,7 @@ def main():
         args.upload_target,
         "--chapters-per-zip",
         str(args.chapters_per_zip),
+        "--no-sync",
     ]
     if args.upload_telegram:
         gen_cmd.append("--upload-telegram")
@@ -693,10 +694,12 @@ def main():
             "--novels",
             "shadow-slave",
             "--operations",
+            "new_chapter_detect",
             "audiobook_metadata",
             "audiobook_resources",
             "chapter_content",
             "covers",
+            "novel_metadata",
             "--per-novel",
             "--split-operations",
             "--stall-timeout",

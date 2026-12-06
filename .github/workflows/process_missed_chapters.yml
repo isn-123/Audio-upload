@@ -12,6 +12,11 @@ on:
           - telegram
           - none
         default: 'hf'
+      trigger_sync:
+        description: '🔄 Sync uploaded chapters to NovelsStream automatically'
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -62,6 +67,7 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_REPO: ${{ secrets.HF_REPO || 'ausable14/DB' }}
           HF_FOLDER: ${{ secrets.HF_FOLDER || '' }}
+          NOVELS_STREAM_API_KEY: ${{ secrets.NOVELS_STREAM_API_KEY }}
           UPLOAD_TARGET: ${{ github.event.inputs.upload_target || 'hf' }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -71,7 +77,11 @@ jobs:
           TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
         run: |
           TARGET="${{ github.event.inputs.upload_target || 'hf' }}"
-          python3 -u generate_and_upload.py -i ./chapters/ --upload-target "$TARGET"
+          SYNC_FLAG=""
+          if [ "${{ github.event.inputs.trigger_sync }}" = "false" ]; then
+            SYNC_FLAG="--no-sync"
+          fi
+          python3 -u generate_and_upload.py -i ./chapters/ --upload-target "$TARGET" $SYNC_FLAG
 
       - name: 📦 Upload Audio Artifacts
         if: always()

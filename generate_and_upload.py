@@ -43,6 +43,7 @@ from telegram_uploader import (
     send_telegram_photo,
     send_zip_bundle_to_telegram,
 )
+from trigger_novels_stream_sync import run_post_upload_sync
 
 CONFIG_FILE = "config.json"
 STATE_FILE = "state.json"
@@ -126,6 +127,16 @@ def extract_series_title_from_chapters(chapter_files: list) -> str:
                                 return s_tag.text.strip()
             except Exception:
                 pass
+        first_base = os.path.splitext(os.path.basename(first_file))[0]
+        m_prefix = re.match(
+            r"^(.+?)\s+-\s+(?:Chapter|Episode|Ch\.?|Ep\.?)\s*\d+\b",
+            first_base,
+            re.IGNORECASE,
+        )
+        if m_prefix:
+            cand = m_prefix.group(1).strip()
+            if cand and not re.match(r"^(?:Chapter|Episode|Ch\.?|Ep\.?)\b", cand, re.IGNORECASE):
+                return cand
 
     if os.path.exists(STATE_FILE):
         try:
@@ -976,6 +987,7 @@ def main():
     parser.add_argument("--no-expressions", action="store_false", dest="expressions", help="Disable S2.1 expression tags.")
     parser.add_argument("--master", action="store_true", dest="master_audio", default=None, help="Enable audio mastering.")
     parser.add_argument("--no-master", action="store_false", dest="master_audio", help="Disable audio mastering.")
+    parser.add_argument("--no-sync", action="store_true", help="Skip triggering NovelsStream /api/ext/sync after HF upload.")
     # Backward-compatible no-op flags
     parser.add_argument("--audio-only", "--skip-video", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("-p", "--privacy", default="private", help=argparse.SUPPRESS)
@@ -1031,6 +1043,7 @@ def main():
         print("[i] Chapter-by-chapter mode active: each chapter will be stored separately.", flush=True)
 
     input_path = args.input or "./chapters"
+    uploaded_series_titles = []
     if os.path.isdir(input_path):
         files_to_process = []
         for root, _, files in os.walk(input_path):
@@ -1089,21 +1102,29 @@ def main():
 
             deferred_bundles = []
             with concurrent.futures.ThreadPoolExecutor(max_workers=chapter_workers) as ch_pool:
-                futs = [ch_pool.submit(_run_one, (b_idx, b[0])) for b_idx, b in enumerate(batches, start=1)]
-                for fut in concurrent.futures.as_completed(futs):
+                fut_map = {
+                    ch_pool.submit(_run_one, (b_idx, b[0])): b[0]
+                    for b_idx, b in enumerate(batches, start=1)
+                }
+                for fut in concurrent.futures.as_completed(fut_map):
                     res = fut.result()
                     if isinstance(res, dict):
                         deferred_bundles.append(res)
-                    elif not res:
+                    elif res:
+                        uploaded_series_titles.append(extract_series_title_from_chapters([fut_map[fut]]))
+                    else:
                         print("[!] One chapter job reported failure.", flush=True)
             if use_zip_batch and deferred_bundles:
-                _finalize_deferred_bundles(deferred_bundles, eff_cpz, upload_target, upload_tg)
+                if _finalize_deferred_bundles(deferred_bundles, eff_cpz, upload_target, upload_tg):
+                    uploaded_series_titles.extend(
+                        b.get("series_title") or "" for b in deferred_bundles if b.get("series_title")
+                    )
         else:
             deferred_single_bundles = []
             for b_idx, batch in enumerate(batches, start=1):
                 print(f"\n▶ Starting Audio Batch {b_idx}/{len(batches)} ({len(batch)} chapters)...", flush=True)
                 if len(batch) > 1:
-                    process_multi_chapter_compilation(
+                    if process_multi_chapter_compilation(
                         batch,
                         threads=threads,
                         speed=speed,
@@ -1115,7 +1136,8 @@ def main():
                         force_tts=args.force_tts,
                         package_zip=args.package_zip or use_zip_batch,
                         gen_flags=gen_flags,
-                    )
+                    ):
+                        uploaded_series_titles.append(extract_series_title_from_chapters(batch))
                 else:
                     kwargs = dict(
                         threads=threads,
@@ -1132,10 +1154,15 @@ def main():
                     res = process_single_chapter(batch[0], **kwargs)
                     if isinstance(res, dict):
                         deferred_single_bundles.append(res)
+                    elif res:
+                        uploaded_series_titles.append(extract_series_title_from_chapters(batch))
             if use_zip_batch and deferred_single_bundles:
-                _finalize_deferred_bundles(deferred_single_bundles, eff_cpz, upload_target, upload_tg)
+                if _finalize_deferred_bundles(deferred_single_bundles, eff_cpz, upload_target, upload_tg):
+                    uploaded_series_titles.extend(
+                        b.get("series_title") or "" for b in deferred_single_bundles if b.get("series_title")
+                    )
     else:
-        process_single_chapter(
+        if process_single_chapter(
             input_path,
             threads=threads,
             speed=speed,
@@ -1145,6 +1172,14 @@ def main():
             force_tts=args.force_tts,
             package_zip=args.package_zip,
             gen_flags=gen_flags,
+        ):
+            uploaded_series_titles.append(extract_series_title_from_chapters([input_path]))
+
+    if uploaded_series_titles:
+        run_post_upload_sync(
+            series_titles=uploaded_series_titles,
+            upload_target=upload_target,
+            no_sync=args.no_sync,
         )
 
 

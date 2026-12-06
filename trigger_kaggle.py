@@ -48,6 +48,7 @@ def main():
     parser.add_argument("--attach-only", action="store_true", help="Do not push a new version; attach and wait on an already-pushed Kaggle kernel.")
     parser.add_argument("--gpu", action="store_true", default=False, help="Enable Kaggle T4 GPU (e.g. for Whisper alignment).")
     parser.add_argument("--wait", action="store_true", help="Wait and stream kernel status until completion.")
+    parser.add_argument("--no-sync", action="store_true", help="Skip NovelsStream sync inside Kaggle notebook.")
     parser.add_argument("-p", "--privacy", default="private", help=argparse.SUPPRESS)
     parser.add_argument("--playlist-name", default="", help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -88,6 +89,9 @@ def main():
     hf_token = (os.environ.get("HF_TOKEN") or "").strip()
     hf_repo = (os.environ.get("HF_REPO") or "ausable14/DB").strip()
     hf_folder = os.environ.get("HF_FOLDER", "").strip()
+    novels_stream_api_key = (os.environ.get("NOVELS_STREAM_API_KEY") or "").strip()
+    novels_stream_url = (os.environ.get("NOVELS_STREAM_URL") or "").strip()
+    trigger_sync = (not args.no_sync) and (os.environ.get("TRIGGER_SYNC", "true").lower().strip() != "false")
     tg_api_id = (os.environ.get("TG_API_ID") or os.environ.get("TELEGRAM_API_ID") or "").strip()
     tg_api_hash = (os.environ.get("TG_API_HASH") or os.environ.get("TELEGRAM_API_HASH") or "").strip()
     tg_bot_token = (os.environ.get("TELEGRAM_BOT_TOKEN") or os.environ.get("TG_BOT_TOKEN") or "").strip()
@@ -174,6 +178,8 @@ def main():
                     f'os.environ["HF_TOKEN"] = {json.dumps(hf_token)}\n',
                     f'os.environ["HF_REPO"] = {json.dumps(hf_repo)}\n',
                     f'os.environ["HF_FOLDER"] = {json.dumps(hf_folder)}\n',
+                    f'os.environ["NOVELS_STREAM_API_KEY"] = {json.dumps(novels_stream_api_key)}\n',
+                    f'if {json.dumps(novels_stream_url)}: os.environ["NOVELS_STREAM_URL"] = {json.dumps(novels_stream_url)}\n',
                     f'os.environ["TG_API_ID"] = {json.dumps(tg_api_id)}\n',
                     f'os.environ["TELEGRAM_API_ID"] = {json.dumps(tg_api_id)}\n',
                     f'os.environ["TG_API_HASH"] = {json.dumps(tg_api_hash)}\n',
@@ -247,6 +253,7 @@ def main():
                     f"TOTAL_PARTS = {total_parts}\n",
                     f"FULL_CHAPTER_RANGE = {json.dumps(full_chapter_range)}\n",
                     f"FINAL_UPLOAD_TARGET = {json.dumps(final_target)}\n",
+                    f"TRIGGER_SYNC = {'True' if trigger_sync else 'False'}\n",
                     'if PIPELINE_MODE not in ("stitch_only", "reconstruct"):\n',
                     f'    extract_cmd = ["python3", "-u", {json.dumps(engine_dir + "/extract_novel_chapters.py")}]\n',
                     '    if NOVEL_NAME: extract_cmd.extend(["--novel", NOVEL_NAME])\n',
@@ -287,14 +294,19 @@ def main():
                         'os.chdir("/kaggle/working/engine")\n',
                         'if PIPELINE_MODE == "stitch_only":\n',
                         '    stitch_cmd = ["python3", "-u", "/kaggle/working/engine/stitch_and_upload.py", "--hf-fetch", "--novel", NOVEL_NAME, "--chapters", FULL_CHAPTER_RANGE or CHAPTERS, "--upload-target", FINAL_UPLOAD_TARGET]\n',
+                        '    if not TRIGGER_SYNC: stitch_cmd.append("--no-sync")\n',
                         "    subprocess.run(stitch_cmd, check=True)\n",
                         'elif PIPELINE_MODE == "part_audio" and TOTAL_PARTS > 1:\n',
                         '    part_cmd = ["python3", "-u", "/kaggle/working/engine/generate_and_upload.py", "-i", "/kaggle/working/engine/chapters/", "--upload-target", "hf", "--chapters-per-batch", str(CHAPTERS_PER_BATCH), "--runner-id", str(RUNNER_ID), "--batch-label", BATCH_LABEL, "--part", str(RUNNER_PART), "--total-parts", str(TOTAL_PARTS)]\n',
+                        '    if NOVEL_NAME: part_cmd.extend(["--series-title", NOVEL_NAME])\n',
+                        '    if not TRIGGER_SYNC: part_cmd.append("--no-sync")\n',
                         "    subprocess.run(part_cmd, check=True)\n",
                         "    from stitch_and_upload import check_and_auto_stitch\n",
                         "    check_and_auto_stitch(novel_name=NOVEL_NAME, full_chapter_range=FULL_CHAPTER_RANGE or CHAPTERS, total_parts=TOTAL_PARTS, final_upload_target=FINAL_UPLOAD_TARGET, runner_part=RUNNER_PART)\n",
                         "else:\n",
                         '    audio_cmd = ["python3", "-u", "/kaggle/working/engine/generate_and_upload.py", "-i", "/kaggle/working/engine/chapters/", "--upload-target", UPLOAD_TARGET, "--chapters-per-batch", str(CHAPTERS_PER_BATCH), "--runner-id", str(RUNNER_ID), "--batch-label", BATCH_LABEL]\n',
+                        '    if NOVEL_NAME: audio_cmd.extend(["--series-title", NOVEL_NAME])\n',
+                        '    if not TRIGGER_SYNC: audio_cmd.append("--no-sync")\n',
                         "    subprocess.run(audio_cmd, check=True)\n",
                         'print("[✓] Audio pipeline complete!")\n',
                     ]

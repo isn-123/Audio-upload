@@ -33,6 +33,11 @@ on:
         description: '📦 Chapters per uncompressed ZIP bundle (0 = loose individual files)'
         required: false
         default: '50'
+      trigger_sync:
+        description: '🔄 Sync uploaded chapters to NovelsStream automatically'
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -97,6 +102,8 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_REPO: ${{ secrets.HF_REPO || 'ausable14/DB' }}
           HF_FOLDER: ${{ secrets.HF_FOLDER || '' }}
+          SERIES_TITLE: ${{ github.event.inputs.novel || '' }}
+          NOVELS_STREAM_API_KEY: ${{ secrets.NOVELS_STREAM_API_KEY }}
           UPLOAD_TARGET: ${{ github.event.inputs.upload_target || 'hf' }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -109,8 +116,15 @@ jobs:
           CPZ="${{ github.event.inputs.chapters_per_zip || '50' }}"
           TARGET="${{ github.event.inputs.upload_target || 'hf' }}"
           ALIGN="${{ github.event.inputs.align || 'cadence' }}"
+          NOVEL_NAME="${{ github.event.inputs.novel }}"
+          SYNC_FLAG=""
+          if [ "${{ github.event.inputs.trigger_sync }}" = "false" ]; then
+            SYNC_FLAG="--no-sync"
+          fi
           CMD="python3 -u generate_and_upload.py -i ./chapters/ --upload-target \"$TARGET\" --align \"$ALIGN\" --chapters-per-zip \"$CPZ\""
+          if [ -n "$NOVEL_NAME" ]; then CMD="$CMD --series-title \"$NOVEL_NAME\""; fi
           if [ -n "$COUNT" ]; then CMD="$CMD --chapters-per-batch \"$COUNT\""; fi
+          if [ -n "$SYNC_FLAG" ]; then CMD="$CMD $SYNC_FLAG"; fi
           eval $CMD
 
       - name: 📦 Upload Audio & Subtitle Artifacts

@@ -9,6 +9,8 @@ novels & covers on the website. Uses NOVELS_STREAM_API_KEY env var only.
 import argparse
 import json
 import os
+import re
+import subprocess
 import sys
 import time
 import urllib.error
@@ -18,6 +20,68 @@ import urllib.request
 
 DEFAULT_SITE_URL = "https://novelstream.site"
 DEFAULT_OPERATIONS = ["new_chapter_detect", "audiobook_metadata", "audiobook_resources", "chapter_content", "covers", "novel_metadata"]
+
+
+def slugify_novel_title(title: str) -> str:
+    """Matches NovelsStream slugify() for mapping HF folder/series titles to novel IDs."""
+    cleaned = re.sub(r"['’]", "", (title or "").lower())
+    return re.sub(r"[^a-z0-9]+", "-", cleaned).strip("-")[:90]
+
+
+def resolve_sync_novel_slugs(series_titles: list[str] = None, hf_folder: str = None) -> list[str]:
+    """Resolves unique NovelsStream novel slugs from uploaded series titles / HF folder."""
+    generic = {"", "novel", "novel-audiobook", "audiobook"}
+    seen = set()
+    slugs = []
+    candidates = list(series_titles or [])
+    env_folder = (hf_folder if hf_folder is not None else os.getenv("HF_FOLDER") or "").strip()
+    if env_folder:
+        candidates.append(env_folder)
+    for raw in candidates:
+        slug = slugify_novel_title(str(raw or "").strip())
+        if slug and slug not in generic and slug not in seen:
+            seen.add(slug)
+            slugs.append(slug)
+    return slugs
+
+
+def run_post_upload_sync(
+    series_titles: list[str] = None,
+    upload_target: str = "hf",
+    no_sync: bool = False,
+    operations: list[str] = None,
+    stall_timeout_sec: float = 120.0,
+) -> bool:
+    """Triggers trigger_novels_stream_sync.py after HF uploads when NOVELS_STREAM_API_KEY is configured."""
+    if no_sync:
+        print("[i] Skipping NovelsStream sync (--no-sync).", flush=True)
+        return False
+    if (upload_target or "").lower().strip() not in ("hf", "huggingface"):
+        return False
+    if not (os.getenv("NOVELS_STREAM_API_KEY") or "").strip():
+        print("[i] Skipping NovelsStream sync (NOVELS_STREAM_API_KEY not set).", flush=True)
+        return False
+
+    slugs = resolve_sync_novel_slugs(series_titles)
+    sync_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "trigger_novels_stream_sync.py")
+    ops = list(operations or DEFAULT_OPERATIONS)
+    cmd = [sys.executable, "-u", sync_script]
+    if slugs:
+        cmd.extend(["--novels", *slugs])
+    cmd.extend([
+        "--operations",
+        *ops,
+        "--per-novel",
+        "--split-operations",
+        "--stall-timeout",
+        str(int(stall_timeout_sec) if float(stall_timeout_sec).is_integer() else stall_timeout_sec),
+        "--sync-fallback",
+    ])
+    print(f"[▶] Triggering NovelsStream sync: {' '.join(cmd)}", flush=True)
+    res = subprocess.run(cmd, check=False)
+    if res.returncode != 0:
+        raise RuntimeError(f"NovelsStream sync failed with exit code {res.returncode}")
+    return True
 
 
 def _api_request(url: str, api_key: str, method: str = "GET", payload: dict = None, timeout: int = 30) -> dict:

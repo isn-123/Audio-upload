@@ -2917,9 +2917,11 @@ class TestShadowSlaveRentryAutoPipeline(unittest.TestCase):
             self.assertIn("generate_and_upload.py", sub_calls[0][2])
             self.assertIn("--series-title", sub_calls[0])
             self.assertIn("Shadow Slave", sub_calls[0])
+            self.assertIn("--no-sync", sub_calls[0])
             self.assertIn("--upload-telegram", sub_calls[0])
             self.assertIn("trigger_novels_stream_sync.py", sub_calls[1][2])
             self.assertIn("shadow-slave", sub_calls[1])
+            self.assertIn("new_chapter_detect", sub_calls[1])
 
     def test_rentry_shadow_slave_ignores_demo_and_status_hf_records(self):
         import rentry_shadow_slave as rss
@@ -2937,6 +2939,122 @@ class TestShadowSlaveRentryAutoPipeline(unittest.TestCase):
         self.assertEqual(covered, {3262})
         self.assertEqual(rss.resolve_next_chapter(covered), 3263)
         self.assertEqual(rss.resolve_next_chapter({3262, 3263}), 3264)
+
+    def test_generate_and_upload_single_chapter_hf_auto_syncs_novels_stream(self):
+        import generate_and_upload as gau
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ch_dir = os.path.join(tmp, "chapters")
+            os.makedirs(ch_dir, exist_ok=True)
+            ch_file = os.path.join(ch_dir, "Shadow Slave - Chapter 3262 - Faces of War.txt")
+            with open(ch_file, "w", encoding="utf-8") as f:
+                f.write("Chapter - 3262 - Faces of War\n\nSunny smiled in the shadows.")
+
+            def fake_synth(input_file, threads, speed, target_format, extra_flags=None):
+                out_aud = os.path.join(tmp, "Shadow Slave - Chapter 3262 - Faces of War.opus")
+                with open(out_aud, "wb") as af:
+                    af.write(b"OggS" + b"\x00" * 2048)
+                return out_aud
+
+            def fake_cov(**kw):
+                with open(kw["output_jpg_path"], "wb") as f:
+                    f.write(b"RIFF\x00\x00\x00\x00WEBPVP8 ")
+                return True
+
+            sync_calls = []
+
+            def fake_run(cmd, check=False, **_kw):
+                sync_calls.append(cmd)
+                res = MagicMock()
+                res.returncode = 0
+                return res
+
+            with patch.dict(os.environ, {"NOVELS_STREAM_API_KEY": "ns_test_key"}, clear=False), \
+                 patch.object(gau, "load_config", return_value={"chapter_by_chapter": True, "chapters_per_zip": 50, "bitrate": 64, "threads": 1, "speed": 1.0, "format": "opus", "cover_format": "webp"}), \
+                 patch.object(gau, "_synthesize_chapter", side_effect=fake_synth), \
+                 patch.object(gau, "generate_cover_image", side_effect=fake_cov), \
+                 patch.object(gau, "get_audio_duration", return_value=42.0), \
+                 patch.object(gau, "prepare_audio_metadata_and_companions", return_value={"srt": None, "lrc": None}), \
+                 patch.object(gau, "notify_job_start", return_value=None), \
+                 patch.object(gau, "notify_progress", return_value=None), \
+                 patch.object(gau, "_resolve_novel_author", return_value="Guiltythree"), \
+                 patch.object(gau, "dispatch_upload", return_value=True), \
+                 patch.object(gau, "_move_to_completed", return_value=None), \
+                 patch("trigger_novels_stream_sync.subprocess.run", side_effect=fake_run), \
+                 patch.object(sys, "argv", ["generate_and_upload.py", "-i", ch_dir, "--upload-target", "hf", "--chapters-per-zip", "50"]):
+                gau.main()
+
+            self.assertEqual(len(sync_calls), 1)
+            cmd = sync_calls[0]
+            self.assertIn("trigger_novels_stream_sync.py", cmd[2])
+            self.assertIn("--novels", cmd)
+            self.assertIn("shadow-slave", cmd)
+            self.assertIn("new_chapter_detect", cmd)
+            self.assertIn("--per-novel", cmd)
+            self.assertIn("--split-operations", cmd)
+            self.assertIn("--sync-fallback", cmd)
+
+            # Verify --no-sync suppresses the post-upload sync hook
+            sync_calls.clear()
+            with patch.dict(os.environ, {"NOVELS_STREAM_API_KEY": "ns_test_key"}, clear=False), \
+                 patch.object(gau, "load_config", return_value={"chapter_by_chapter": True, "chapters_per_zip": 50, "bitrate": 64, "threads": 1, "speed": 1.0, "format": "opus", "cover_format": "webp"}), \
+                 patch.object(gau, "_synthesize_chapter", side_effect=fake_synth), \
+                 patch.object(gau, "generate_cover_image", side_effect=fake_cov), \
+                 patch.object(gau, "get_audio_duration", return_value=42.0), \
+                 patch.object(gau, "prepare_audio_metadata_and_companions", return_value={"srt": None, "lrc": None}), \
+                 patch.object(gau, "notify_job_start", return_value=None), \
+                 patch.object(gau, "notify_progress", return_value=None), \
+                 patch.object(gau, "_resolve_novel_author", return_value="Guiltythree"), \
+                 patch.object(gau, "dispatch_upload", return_value=True), \
+                 patch.object(gau, "_move_to_completed", return_value=None), \
+                 patch("trigger_novels_stream_sync.subprocess.run", side_effect=fake_run), \
+                 patch.object(sys, "argv", ["generate_and_upload.py", "-i", ch_dir, "--upload-target", "hf", "--no-sync"]):
+                gau.main()
+
+            self.assertEqual(len(sync_calls), 0)
+
+    def test_trigger_kaggle_injects_novels_stream_sync_env(self):
+        import trigger_kaggle as tk
+
+        pushed_nbs = []
+
+        def fake_kaggle_run(cmd, **_kw):
+            if cmd[:3] == ["kaggle", "kernels", "push"]:
+                kdir = cmd[4]
+                for fn in os.listdir(kdir):
+                    if fn.endswith(".ipynb"):
+                        with open(os.path.join(kdir, fn), "r", encoding="utf-8") as f:
+                            pushed_nbs.append(json.load(f))
+            res = MagicMock()
+            res.returncode = 0
+            res.stdout = "https://www.kaggle.com/code/mlitus/audio-mega-audiobook-pipeline"
+            res.stderr = ""
+            return res
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "config.json"), "w", encoding="utf-8") as f:
+                json.dump({"chapter_by_chapter": True}, f)
+            with open(os.path.join(tmp, "state.json"), "w", encoding="utf-8") as f:
+                json.dump({"novels": {}}, f)
+
+            old_cwd = os.getcwd()
+            try:
+                os.chdir(tmp)
+                with patch.dict(os.environ, {"NOVELS_STREAM_API_KEY": "ns_kaggle_key", "HF_TOKEN": "hf_tok"}, clear=False), \
+                     patch.object(tk.subprocess, "run", side_effect=fake_kaggle_run), \
+                     patch.object(sys, "argv", ["trigger_kaggle.py", "--novel", "Shadow Slave", "--chapters", "3263", "--upload-target", "hf"]):
+                    tk.main()
+            finally:
+                os.chdir(old_cwd)
+
+        self.assertEqual(len(pushed_nbs), 1)
+        for cell in pushed_nbs[0]["cells"]:
+            if cell.get("cell_type") == "code":
+                code = "\n".join(line for line in "".join(cell.get("source", [])).splitlines() if not line.lstrip().startswith("!"))
+                compile(code, "<kaggle_cell>", "exec")
+        all_src = "\n".join("".join(cell.get("source", [])) for cell in pushed_nbs[0]["cells"])
+        self.assertIn('os.environ["NOVELS_STREAM_API_KEY"] = "ns_kaggle_key"', all_src)
+        self.assertIn("TRIGGER_SYNC = True", all_src)
 
 
 if __name__ == "__main__":

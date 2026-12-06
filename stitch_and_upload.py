@@ -27,6 +27,7 @@ from generate_and_upload import dispatch_upload
 from hf_uploader import analyze_chapter_coverage, fetch_hf_db_records
 from telegram_tracker import notify_job_start, notify_progress
 from telegram_uploader import prepare_audio_metadata_and_companions, send_telegram_message
+from trigger_novels_stream_sync import run_post_upload_sync
 
 try:
     from huggingface_hub import HfApi, hf_hub_download
@@ -378,6 +379,7 @@ def main():
     parser.add_argument("--clean-after", action="store_true", help="Remove downloaded parts temp dir after upload.")
     parser.add_argument("--hf-repo", default=os.getenv("HF_REPO", "ausable14/DB"), help="Hugging Face dataset repo.")
     parser.add_argument("--hf-token", default=os.getenv("HF_TOKEN"), help="Hugging Face token.")
+    parser.add_argument("--no-sync", action="store_true", help="Skip triggering NovelsStream /api/ext/sync after HF upload.")
     parser.add_argument("-p", "--privacy", default="private", help=argparse.SUPPRESS)
     parser.add_argument("--playlist-name", help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -481,7 +483,7 @@ def main():
 
     upload_target = (args.upload_target or "hf").lower().strip()
     notify_progress(3, f"Uploading Master Audio ({upload_target.upper()})", 88, os.path.basename(master_audio_path), force=True)
-    dispatch_upload(
+    ok_up = dispatch_upload(
         audio_path=master_audio_path,
         title=f"{series_title} - Chapters {range_str} | Complete Audiobook",
         cover_path=master_cover_path,
@@ -495,6 +497,9 @@ def main():
         series_title=series_title,
         chapter_range=range_str,
     )
+
+    if ok_up:
+        run_post_upload_sync([series_title], upload_target=upload_target, no_sync=args.no_sync)
 
     if args.clean_after and os.path.exists(temp_dir):
         shutil.rmtree(temp_dir, ignore_errors=True)
