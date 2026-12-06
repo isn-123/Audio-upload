@@ -1,0 +1,140 @@
+name: ⚔️ Shadow Slave Rentry Auto-Pipeline
+
+on:
+  workflow_dispatch:
+    inputs:
+      start_chapter:
+        description: 'Optional starting chapter override (leave empty for HF max + 1)'
+        required: false
+        default: ''
+      chapters:
+        description: 'Optional explicit chapter range/list (e.g. 3263 or 3263-3265)'
+        required: false
+        default: ''
+      force:
+        description: 'Re-fetch and re-upload even if chapter already exists on HF'
+        required: false
+        type: boolean
+        default: false
+      upload_target:
+        description: 'Upload destination target (hf, telegram, none)'
+        required: false
+        type: choice
+        options:
+          - hf
+          - telegram
+          - none
+        default: 'hf'
+      chapters_per_zip:
+        description: 'Chapters per ZIP archive when 2+ new chapters arrive (default: 50)'
+        required: false
+        default: '50'
+      upload_telegram:
+        description: 'Also deliver to Telegram'
+        required: false
+        type: boolean
+        default: true
+      trigger_sync:
+        description: 'Trigger NovelsStream sync after HF upload'
+        required: false
+        type: boolean
+        default: true
+
+concurrency:
+  group: shadow-slave-rentry-pipeline
+  cancel-in-progress: false
+
+jobs:
+  shadow-slave-rentry:
+    name: 📖 Fetch Rentry & Publish Shadow Slave Audio
+    runs-on: ubuntu-latest
+    steps:
+      - name: 📥 Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: 🐍 Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: 🔍 Lightweight Probe for Published Chapter
+        id: probe
+        env:
+          PYTHONUNBUFFERED: "1"
+          HF_REPO: ${{ secrets.HF_REPO || 'ausable14/DB' }}
+          INPUT_START: ${{ github.event.inputs.start_chapter || '' }}
+          INPUT_CHAPTERS: ${{ github.event.inputs.chapters || '' }}
+          INPUT_FORCE: ${{ github.event.inputs.force || 'false' }}
+        run: |
+          CMD=(python3 -u rentry_shadow_slave.py --check-only --github-output)
+          if [ -n "$INPUT_START" ]; then
+            CMD+=(--start-chapter "$INPUT_START")
+          fi
+          if [ -n "$INPUT_CHAPTERS" ]; then
+            CMD+=(--chapters "$INPUT_CHAPTERS")
+          fi
+          if [ "$INPUT_FORCE" = "true" ]; then
+            CMD+=(--force)
+          fi
+          "${CMD[@]}"
+
+      - name: 🎬 Install FFmpeg, Fonts & Pipeline Dependencies
+        if: ${{ steps.probe.outputs.has_chapters == 'true' || github.event.inputs.force == 'true' }}
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core libwebp-dev
+          pip install -r requirements.txt
+
+      - name: ⚔️ Fetch Rentry Chapters, Metadata, Synthesize & Upload
+        if: ${{ steps.probe.outputs.has_chapters == 'true' || github.event.inputs.force == 'true' }}
+        env:
+          PYTHONUNBUFFERED: "1"
+          FISH_AUDIO_API_KEY: ${{ secrets.FISH_AUDIO_API_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_REPO: ${{ secrets.HF_REPO || 'ausable14/DB' }}
+          HF_FOLDER: Shadow Slave
+          NOVELS_STREAM_API_KEY: ${{ secrets.NOVELS_STREAM_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          INPUT_START: ${{ github.event.inputs.start_chapter || '' }}
+          INPUT_CHAPTERS: ${{ github.event.inputs.chapters || '' }}
+          INPUT_FORCE: ${{ github.event.inputs.force || 'false' }}
+          INPUT_TARGET: ${{ github.event.inputs.upload_target || 'hf' }}
+          INPUT_CPZ: ${{ github.event.inputs.chapters_per_zip || '50' }}
+          INPUT_TG: ${{ github.event.inputs.upload_telegram || 'true' }}
+          INPUT_SYNC: ${{ github.event.inputs.trigger_sync || 'true' }}
+        run: |
+          CMD=(
+            python3 -u rentry_shadow_slave.py
+            --upload-target "$INPUT_TARGET"
+            --chapters-per-zip "$INPUT_CPZ"
+          )
+          if [ -n "$INPUT_START" ]; then
+            CMD+=(--start-chapter "$INPUT_START")
+          fi
+          if [ -n "$INPUT_CHAPTERS" ]; then
+            CMD+=(--chapters "$INPUT_CHAPTERS")
+          fi
+          if [ "$INPUT_FORCE" = "true" ]; then
+            CMD+=(--force)
+          fi
+          if [ "$INPUT_TG" = "true" ]; then
+            CMD+=(--upload-telegram)
+          fi
+          if [ "$INPUT_SYNC" != "true" ]; then
+            CMD+=(--no-sync)
+          fi
+          "${CMD[@]}"
+
+      - name: 📦 Upload Generated Output Artifacts (If Any)
+        if: ${{ always() && (steps.probe.outputs.has_chapters == 'true' || github.event.inputs.force == 'true') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: shadow-slave-rentry-${{ github.run_id }}
+          path: output/
+          if-no-files-found: ignore
+          retention-days: 7

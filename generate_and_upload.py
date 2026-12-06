@@ -108,7 +108,11 @@ def extract_chapter_info_from_filename(filename: str) -> tuple[int, str]:
 
 
 def extract_series_title_from_chapters(chapter_files: list) -> str:
-    """Detects series title from chapter ComicInfo.xml, state.json, or novel directory."""
+    """Detects series title from explicit override, ComicInfo.xml, state.json, or novel directory."""
+    env_override = (os.environ.get("SERIES_TITLE") or "").strip()
+    if env_override:
+        return env_override
+
     if chapter_files:
         first_file = chapter_files[0]
         if first_file.endswith(".zip") and zipfile.is_zipfile(first_file):
@@ -965,6 +969,7 @@ def main():
     parser.add_argument("--part", "--part-num", type=int, default=int(os.environ.get("RUNNER_PART") or os.environ.get("PART_NUM") or 0) or None, help="1-based part number for parallel runner slicing.")
     parser.add_argument("--total-parts", type=int, default=int(os.environ.get("TOTAL_PARTS", 0)) or None, help="Total parallel parts.")
     parser.add_argument("--force-tts", action="store_true", help="Force TTS synthesis even if matching audio exists.")
+    parser.add_argument("--series-title", default="", help="Explicit series title override (e.g. 'Shadow Slave').")
     parser.add_argument("--package-zip", action="store_true", default=False, help="Also package HF bundle into a single ZIP archive instead of individual playable files.")
     parser.add_argument("--align", choices=["cadence", "whisper"], default=None, help="Subtitle alignment mode.")
     parser.add_argument("--expressions", action="store_true", dest="expressions", default=None, help="Enable S2.1 expression tags.")
@@ -981,6 +986,8 @@ def main():
     batch_label = args.batch_label or ""
     os.environ["RUNNER_ID"] = str(runner_id)
     os.environ["BATCH_LABEL"] = str(batch_label)
+    if getattr(args, "series_title", "").strip():
+        os.environ["SERIES_TITLE"] = args.series_title.strip()
 
     speed = args.speed or config.get("speed", 1.0)
     threads = args.threads or config.get("threads", 16)

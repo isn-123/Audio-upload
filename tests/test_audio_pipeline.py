@@ -2763,5 +2763,181 @@ class TestZipBundlingAndRepackaging(unittest.TestCase):
             self.assertEqual(len(moved_files), 1)
 
 
+class TestShadowSlaveRentryAutoPipeline(unittest.TestCase):
+    def test_parse_rentry_chapter_html_handles_published_and_placeholder(self):
+        import rentry_shadow_slave as rss
+
+        story_paras = "\n".join(
+            f"<p>Paragraph {i}: Sunny and Noctis discussed the War Realm across a dozen long sentences in deep detail.</p>"
+            for i in range(1, 12)
+        )
+        live_html = f"""
+        <html><head><title>3262 Faces of War</title></head><body>
+          <article><div>
+            <p><a href="https://rentry.co/3261ss">3261 Good Tea</a></p>
+            <h2 id="3262-faces-of-war">3262 Faces of War<a class="headerlink" href="#3262-faces-of-war"> </a></h2>
+            {story_paras}
+            <p><a href="https://rentry.co/3263ss">3263ss</a></p>
+          </div></article>
+        </body></html>
+        """
+        parsed = rss.parse_rentry_chapter_html(live_html, expected_chapter=3262)
+        self.assertTrue(parsed["published"])
+        self.assertEqual(parsed["chapter"], 3262)
+        self.assertEqual(parsed["title"], "Faces of War")
+        self.assertEqual(parsed["header_line"], "Chapter - 3262 - Faces of War")
+        self.assertEqual(parsed["prev_slug"], "3261ss")
+        self.assertEqual(parsed["next_slug"], "3263ss")
+        self.assertEqual(len(parsed["paragraphs"]), 11)
+        self.assertTrue(parsed["formatted_text"].startswith("Chapter - 3262 - Faces of War\n\nParagraph 1:"))
+        self.assertNotIn("3261 Good Tea", parsed["formatted_text"])
+        self.assertNotIn("3263ss", parsed["formatted_text"])
+
+        placeholder_html = """
+        <html><head><title>3263</title></head><body>
+          <article><div>
+            <p><a href="https://rentry.co/3262ss">3262ss</a></p>
+            <h1 id="3263">3263<a class="headerlink" href="#3263"> </a></h1>
+            <p><a href="https://rentry.co/3264ss">3264ss</a></p>
+          </div></article>
+        </body></html>
+        """
+        ph = rss.parse_rentry_chapter_html(placeholder_html, expected_chapter=3263)
+        self.assertFalse(ph["published"])
+        self.assertEqual(ph["chapter"], 3263)
+        self.assertEqual(ph["word_count"], 0)
+        self.assertEqual(ph["formatted_text"], "")
+
+    def test_fetch_shadow_slave_metadata_and_collect_chapters(self):
+        import rentry_shadow_slave as rss
+
+        story_3263 = "\n".join(
+            f"<p>Shadow Slave line {i}: Sunny crossed the ash plains beneath the crimson sky with steady resolve.</p>"
+            for i in range(1, 10)
+        )
+        html_3263 = f"""
+        <html><head><title>3263 The Fourth Step</title></head><body>
+          <article><div>
+            <p><a href="https://rentry.co/3262ss">3262 Faces of War</a></p>
+            <h2>3263 The Fourth Step</h2>
+            {story_3263}
+            <p><a href="https://rentry.co/3264ss">3264ss</a></p>
+          </div></article>
+        </body></html>
+        """
+        html_3264 = """
+        <html><head><title>3264</title></head><body>
+          <article><div>
+            <p><a href="https://rentry.co/3263ss">3263ss</a></p>
+            <h1>3264</h1>
+            <p><a href="https://rentry.co/3265ss">3265ss</a></p>
+          </div></article>
+        </body></html>
+        """
+        meta_json = json.dumps({
+            "folder": "Metadata",
+            "items": [
+                {"id": "c1", "name": "cover.jpg", "download": "https://gd/cover.jpg"},
+                {"id": "i1", "name": "novelInfo.txt", "download": "https://gd/novelInfo.txt"},
+                {"id": "f1", "name": "Shadow Slave.otf", "download": "https://gd/Shadow%20Slave.otf"},
+                {"id": "t1", "name": "thumb_bg.png", "download": "https://gd/thumb_bg.png"},
+            ],
+        }).encode("utf-8")
+
+        def fake_get(url, timeout=20):
+            if url == rss.SHADOW_SLAVE_METADATA_URL:
+                return 200, meta_json
+            if url == "https://gd/cover.jpg":
+                return 200, b"JPG_BYTES"
+            if url == "https://gd/novelInfo.txt":
+                return 200, b"Series: Shadow Slave\nAuthor: Guiltythree\n"
+            if url == "https://gd/Shadow%20Slave.otf":
+                return 200, b"OTF_FONT_BYTES"
+            if url == "https://gd/thumb_bg.png":
+                return 200, b"PNG_BG_BYTES"
+            if url.endswith("/3263ss"):
+                return 200, html_3263.encode("utf-8")
+            if url.endswith("/3264ss"):
+                return 200, html_3264.encode("utf-8")
+            return 404, b""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            novel_dir = os.path.join(tmp, "novel")
+            fonts_dir = os.path.join(tmp, "fonts")
+            ch_dir = os.path.join(tmp, "chapters")
+            orig_cwd = os.getcwd()
+            os.chdir(tmp)
+            try:
+                with patch.object(rss, "_http_get_bytes", side_effect=fake_get):
+                    dl = rss.fetch_shadow_slave_metadata(novel_dir=novel_dir, fonts_dir=fonts_dir)
+                    res = rss.collect_rentry_chapters(
+                        out_dir=ch_dir,
+                        covered_chapters={3261, 3262},
+                    )
+            finally:
+                os.chdir(orig_cwd)
+
+            self.assertTrue(os.path.exists(os.path.join(novel_dir, "Shadow Slave_cover.jpg")))
+            self.assertTrue(os.path.exists(os.path.join(novel_dir, "Shadow Slave_info.txt")))
+            self.assertTrue(os.path.exists(os.path.join(novel_dir, "Shadow Slave_thumb_bg.png")))
+            self.assertTrue(os.path.exists(os.path.join(fonts_dir, "Shadow Slave.otf")))
+            self.assertEqual(len(dl["font"]), 2)
+            self.assertEqual(res["saved_chapters"], [3263])
+            self.assertEqual(len(res["saved_files"]), 1)
+            self.assertEqual(os.path.basename(res["saved_files"][0]), "Shadow Slave - Chapter 3263 - The Fourth Step.txt")
+            with open(res["saved_files"][0], "r", encoding="utf-8") as cf:
+                content = cf.read()
+            self.assertTrue(content.startswith("Chapter - 3263 - The Fourth Step\n\n"))
+
+    def test_rentry_shadow_slave_main_runs_generator_and_sync_when_published(self):
+        import rentry_shadow_slave as rss
+
+        story_3263 = "\n".join(
+            f"<p>Shadow Slave sentence {i}: Ancient runes awakened in the dark obsidian hall without warning.</p>"
+            for i in range(1, 10)
+        )
+        html_3263 = f"<html><head><title>3263 New Dawn</title></head><body><article><h2>3263 New Dawn</h2>{story_3263}</article></body></html>"
+        sub_calls = []
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ch_dir = os.path.join(tmp, "chapters")
+            with patch.dict(os.environ, {"NOVELS_STREAM_API_KEY": "ns_test"}), \
+                 patch.object(rss, "get_hf_covered_chapters", return_value={3262}), \
+                 patch.object(rss, "fetch_shadow_slave_metadata", return_value={}), \
+                 patch.object(rss, "fetch_rentry_chapter", side_effect=lambda slug, **_kw: (
+                     ("https://rentry.org/3263ss", rss.parse_rentry_chapter_html(html_3263, 3263))
+                     if slug == "3263ss"
+                     else ("https://rentry.org/3264ss", {"published": False, "word_count": 0})
+                 )), \
+                 patch.object(rss.subprocess, "run", side_effect=lambda cmd, **_kw: sub_calls.append(cmd)), \
+                 patch.object(sys, "argv", ["rentry_shadow_slave.py", "--chapters-dir", ch_dir, "--upload-target", "hf", "--upload-telegram"]):
+                rss.main()
+
+            self.assertEqual(len(sub_calls), 2)
+            self.assertIn("generate_and_upload.py", sub_calls[0][2])
+            self.assertIn("--series-title", sub_calls[0])
+            self.assertIn("Shadow Slave", sub_calls[0])
+            self.assertIn("--upload-telegram", sub_calls[0])
+            self.assertIn("trigger_novels_stream_sync.py", sub_calls[1][2])
+            self.assertIn("shadow-slave", sub_calls[1])
+
+    def test_rentry_shadow_slave_ignores_demo_and_status_hf_records(self):
+        import rentry_shadow_slave as rss
+
+        db_records = [
+            {"role": "chapter_audio", "original_name": "Shadow Slave - Chapter 3262 - Faces of War.opus", "chapters": [3262]},
+            {"role": "chapter_audio", "original_name": "Shadow Slave - Chapter 8887_ status.opus", "chapters": []},
+            {"role": "chapter_audio", "original_name": "Shadow Slave - Chapter 8888_ status.opus", "chapters": []},
+            {"role": "chapter_audio", "original_name": "Shadow Slave - Chapter 9999_ DEMO.opus", "chapters": []},
+        ]
+        raw = json.dumps(db_records).encode("utf-8")
+        with patch.object(rss, "_http_get_bytes", return_value=(200, raw)):
+            covered = rss.get_hf_covered_chapters(repo_id="ausable14/DB")
+
+        self.assertEqual(covered, {3262})
+        self.assertEqual(rss.resolve_next_chapter(covered), 3263)
+        self.assertEqual(rss.resolve_next_chapter({3262, 3263}), 3264)
+
+
 if __name__ == "__main__":
     unittest.main()

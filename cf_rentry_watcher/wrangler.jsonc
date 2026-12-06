@@ -1,0 +1,19 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "shadow-slave-rentry-watcher",
+  "main": "index.js",
+  "compatibility_date": "2026-12-01",
+  "vars": {
+    "HF_REPO": "ausable14/DB",
+    "GH_REPO": "isn-123/Audio-upload",
+    "GH_WORKFLOW_FILE": "shadow_slave_rentry.yml",
+    "RENTRY_SUFFIX": "ss",
+    "FLOOR_CHAPTER": "3263"
+  },
+  "observability": {
+    "enabled": true
+  },
+  "triggers": {
+    "crons": ["*/5 * * * *"]
+  }
+}
