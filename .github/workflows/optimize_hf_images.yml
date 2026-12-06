@@ -40,6 +40,16 @@ on:
         required: false
         type: boolean
         default: false
+      rotate_ids:
+        description: 'Upload fresh .dat filenames instead of overwriting old cover blobs in place'
+        required: false
+        type: boolean
+        default: false
+      delete_superseded:
+        description: 'Delete replaced old cover/poster blobs from HF in the same atomic commit'
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   optimize-and-covers:
@@ -81,6 +91,8 @@ jobs:
           HF_REPO: ausable14/DB
           INPUT_NOVELS: ${{ github.event.inputs.novels || '' }}
           INPUT_CHAPTERS: ${{ github.event.inputs.chapters || '' }}
+          INPUT_ROTATE_IDS: ${{ github.event.inputs.rotate_ids || 'false' }}
+          INPUT_DELETE_SUPERSEDED: ${{ github.event.inputs.delete_superseded || 'false' }}
         run: |
           CMD=(python3 -u cover_generator.py --refresh-thumbnails --out-dir ./output_covers)
           if [ -n "$INPUT_NOVELS" ]; then
@@ -89,6 +101,12 @@ jobs:
           fi
           if [ -n "$INPUT_CHAPTERS" ]; then
             CMD+=(--chapters "$INPUT_CHAPTERS")
+          fi
+          if [ "$INPUT_ROTATE_IDS" = "true" ]; then
+            CMD+=(--rotate-ids)
+          fi
+          if [ "$INPUT_DELETE_SUPERSEDED" = "true" ]; then
+            CMD+=(--delete-superseded)
           fi
           "${CMD[@]}"
 

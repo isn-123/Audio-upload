@@ -3368,6 +3368,88 @@ class TestShadowSlaveRentryAutoPipeline(unittest.TestCase):
             with open(stale_cov, "rb") as cf:
                 self.assertIn(b"FRESH_3263", cf.read())
 
+    def test_exclusive_novel_font_used_across_all_cover_labels_and_rotate_delete(self):
+        import cover_generator as cg
+        from PIL import Image, ImageFont
+
+        ss_font = cg.resolve_novel_font_path("Shadow Slave")
+        self.assertTrue(ss_font and ss_font.endswith("Shadow Slave.otf"))
+
+        # Exclusive font must be selected for display, serif headers/titles, AND subtitles (not only chapter number)
+        disp, serif, sub, fb = cg._resolve_typography_paths("Shadow Slave")
+        self.assertEqual(disp, ss_font)
+        self.assertEqual(serif, ss_font)
+        self.assertEqual(sub, ss_font)
+        self.assertTrue(fb and os.path.exists(fb))
+
+        # Missing glyphs rendered as .notdef box (such as bullet) must fall back to DejaVu cleanly
+        pil_ss = ImageFont.truetype(ss_font, 32)
+        pil_fb = ImageFont.truetype(fb, 32)
+        self.assertFalse(cg._font_has_glyph(pil_ss, "•"))
+        self.assertTrue(cg._font_has_glyph(pil_ss, "A"))
+        runs = cg._split_font_runs("Dark Fantasy • Progression", pil_ss, pil_fb)
+        self.assertGreaterEqual(len(runs), 3)
+        self.assertIs(runs[0][1], pil_ss)
+        self.assertIs(runs[1][1], pil_fb)
+        self.assertIs(runs[2][1], pil_ss)
+
+        # Rotating IDs with delete_superseded=True deletes the old cover blobs & uploads fresh IDs
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "db.json")
+            existing_db = [
+                {"id": "oldposter00001111", "role": "series_poster", "original_name": "poster.webp", "path": "Shadow Slave/oldposter00001111.dat"},
+                {"id": "oldcov0000002222", "role": "series_cover", "original_name": "cover.webp", "path": "Shadow Slave/oldcov0000002222.dat"},
+                {"id": "oldthumb00032630", "role": "cover", "original_name": "Shadow Slave - Chapter 3263 - Fallen Tyrant_cover.webp", "path": "Shadow Slave/oldthumb00032630.dat"},
+            ]
+            with open(db_path, "w", encoding="utf-8") as f:
+                json.dump(existing_db, f)
+
+            committed = []
+            def _fake_commit(api, repo_id, repo_type, ops, msg):
+                committed.append(ops)
+                return types.SimpleNamespace(oid="mockoid")
+
+            seed = [0]
+            def _fake_unique_img(path_out):
+                seed[0] += 10
+                Image.new("RGB", (64, 64), (seed[0], 30, 50)).save(path_out, format="WEBP")
+                return True
+
+            fake_hf = types.ModuleType("huggingface_hub")
+            fake_hf.HfApi = lambda token=None: object()
+            fake_hf.hf_hub_download = lambda **kw: db_path
+            fake_hf.CommitOperationAdd = lambda path_in_repo, path_or_fileobj: types.SimpleNamespace(
+                kind="add", path_in_repo=path_in_repo, path_or_fileobj=path_or_fileobj
+            )
+            fake_hf.CommitOperationDelete = lambda path_in_repo: types.SimpleNamespace(
+                kind="delete", path_in_repo=path_in_repo
+            )
+
+            with patch.dict("os.environ", {"HF_TOKEN": "hf_dummy"}), \
+                 patch.dict(sys.modules, {"huggingface_hub": fake_hf}), \
+                 patch("hf_uploader._hf_commit_operations", side_effect=_fake_commit), \
+                 patch.object(cg, "generate_series_cover", side_effect=lambda t, p: _fake_unique_img(p)), \
+                 patch.object(cg, "generate_series_poster", side_effect=lambda t, p: _fake_unique_img(p)), \
+                 patch.object(cg, "generate_chapter_thumbnail", side_effect=lambda **kw: _fake_unique_img(kw["output_path"])):
+                res = cg.refresh_hf_series_assets_and_thumbnails(
+                    "Shadow Slave",
+                    token="hf_dummy",
+                    out_dir=tmp,
+                    delete_superseded=True,
+                    rotate_ids=True,
+                )
+
+            self.assertEqual(res["refreshed_thumbnails"], 1)
+            self.assertEqual(res["deleted_superseded"], 3)
+            del_paths = {op.path_in_repo for op in committed[0] if getattr(op, "kind", None) == "delete"}
+            add_paths = {op.path_in_repo for op in committed[0] if getattr(op, "kind", None) == "add"}
+            self.assertEqual(del_paths, {
+                "Shadow Slave/oldposter00001111.dat",
+                "Shadow Slave/oldcov0000002222.dat",
+                "Shadow Slave/oldthumb00032630.dat",
+            })
+            self.assertTrue(add_paths.isdisjoint(del_paths))
+
 
 if __name__ == "__main__":
     unittest.main()

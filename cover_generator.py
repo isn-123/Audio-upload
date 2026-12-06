@@ -223,7 +223,16 @@ def _font_has_glyph(font, ch: str) -> bool:
         return True
     try:
         mask = font.getmask(ch)
-        return mask is not None and mask.size[0] > 0 and mask.size[1] > 0
+        if not (mask is not None and mask.size[0] > 0 and mask.size[1] > 0):
+            return False
+        if ch != "\uffff":
+            try:
+                nd = font.getmask("\uffff")
+                if nd is not None and mask.size == nd.size and bytes(mask) == bytes(nd):
+                    return False
+            except Exception:
+                pass
+        return True
     except Exception:
         return False
 
@@ -368,9 +377,10 @@ def _resolve_base_artwork(series_title: str, input_dir: str | None = None, cache
 def _resolve_typography_paths(series_title: str) -> tuple[str | None, str | None, str | None, str | None]:
     novel_font = resolve_novel_font_path(series_title)
     display = novel_font or _pick_font_path(["Cinzel.ttf", "Marcellus-Regular.ttf", "DejaVuSerif-Bold.ttf", "DejaVuSans-Bold.ttf"])
-    # Keep small UI kickers, subtitles, and metadata in crisp editorial serif/sans fonts
-    serif = _pick_font_path(["Cinzel.ttf", "Marcellus-Regular.ttf", "DejaVuSerif-Bold.ttf", "DejaVuSans-Bold.ttf"]) or novel_font
-    sub = _pick_font_path(["Marcellus-Regular.ttf", "Cinzel.ttf", "DejaVuSans-Bold.ttf", "DejaVuSans.ttf"]) or serif
+    # Use the novel's exclusive font across headers, series titles, and subtitles too,
+    # falling back per-glyph to DejaVu only for unsupported symbols (e.g. bullets).
+    serif = novel_font or _pick_font_path(["Cinzel.ttf", "Marcellus-Regular.ttf", "DejaVuSerif-Bold.ttf", "DejaVuSans-Bold.ttf"])
+    sub = novel_font or _pick_font_path(["Marcellus-Regular.ttf", "Cinzel.ttf", "DejaVuSans-Bold.ttf", "DejaVuSans.ttf"]) or serif
     fallback = _pick_font_path(["DejaVuSans-Bold.ttf", "DejaVuSans.ttf"])
     return display, serif, sub, fallback
 
@@ -955,6 +965,7 @@ def refresh_hf_series_assets_and_thumbnails(
     refresh_chapter_thumbs: bool = True,
     delete_superseded: bool = False,
     chapter_filter: str = None,
+    rotate_ids: bool = False,
 ) -> dict:
     """
     Regenerates series cover.webp, poster.webp, and all existing chapter thumbnails
@@ -1047,9 +1058,9 @@ def refresh_hf_series_assets_and_thumbnails(
     pos_p = os.path.join(work_dir, "poster.webp")
     series_recs = []
     if generate_series_cover(series_title, cov_p):
-        series_recs.append(_queue_image(cov_p, "series_cover", "cover.webp", existing_id=existing_role_ids.get("series_cover")))
+        series_recs.append(_queue_image(cov_p, "series_cover", "cover.webp", existing_id=(None if rotate_ids else existing_role_ids.get("series_cover"))))
     if generate_series_poster(series_title, pos_p):
-        series_recs.append(_queue_image(pos_p, "series_poster", "poster.webp", existing_id=existing_role_ids.get("series_poster")))
+        series_recs.append(_queue_image(pos_p, "series_poster", "poster.webp", existing_id=(None if rotate_ids else existing_role_ids.get("series_poster"))))
 
     for sr in series_recs:
         for old in list(db_records):
@@ -1085,7 +1096,7 @@ def refresh_hf_series_assets_and_thumbnails(
                     out_thumb,
                     "cover",
                     meta["target_name"],
-                    existing_id=rec.get("id"),
+                    existing_id=(None if rotate_ids else rec.get("id")),
                 )
                 if rec.get("path") and rec["path"] != new_rec["path"]:
                     old_paths_candidate_delete.add(rec["path"])
@@ -1156,6 +1167,7 @@ if __name__ == "__main__":
     parser.add_argument("--upload-hf", action="store_true", help="Upload generated series cover.webp & poster.webp to HF.")
     parser.add_argument("--refresh-thumbnails", action="store_true", help="Also regenerate and replace all existing chapter thumbnails on HF in 1 atomic commit per novel.")
     parser.add_argument("--chapters", default="", help="Optional comma/range chapter filter (e.g. '3263' or '3260-3263') when refreshing thumbnails.")
+    parser.add_argument("--rotate-ids", action="store_true", help="Assign fresh .dat filenames instead of overwriting old cover IDs in place.")
     parser.add_argument("--delete-superseded", action="store_true", help="Explicitly delete old replaced blobs during refresh (off by default).")
     parser.add_argument("--repo", default=os.getenv("HF_REPO", "ausable14/DB"))
     args = parser.parse_args()
@@ -1172,6 +1184,7 @@ if __name__ == "__main__":
                 refresh_chapter_thumbs=True,
                 delete_superseded=args.delete_superseded,
                 chapter_filter=args.chapters or None,
+                rotate_ids=args.rotate_ids,
             )
         else:
             r = generate_series_assets_bundle(n, out_dir=args.out_dir, upload_to_hf_repo=(args.repo if args.upload_hf else None), hf_token=tok)
