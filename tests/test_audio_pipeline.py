@@ -3358,10 +3358,12 @@ class TestShadowSlaveRentryAutoPipeline(unittest.TestCase):
                  patch.object(gau, "notify_job_start", return_value=None), \
                  patch.object(gau, "notify_progress", return_value=None), \
                  patch.object(gau, "_resolve_novel_author", return_value="Guiltythree"), \
-                 patch.object(gau, "dispatch_upload", return_value=True):
+                 patch.object(gau, "dispatch_upload", return_value=True) as mock_disp:
                 ok = gau.process_single_chapter(ch_file, threads=1, speed=1.0, upload_target="hf")
 
             self.assertTrue(ok)
+            self.assertEqual(mock_disp.call_args.kwargs["extra_meta"]["duration_sec"], 42.0)
+            self.assertEqual(mock_disp.call_args.kwargs["extra_meta"]["chapters"], [3263])
             self.assertEqual(len(cov_calls), 1)
             self.assertEqual(cov_calls[0]["chapter_number"], "3263")
             self.assertEqual(cov_calls[0]["series_title"], "Shadow Slave")

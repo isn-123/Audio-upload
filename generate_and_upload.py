@@ -240,6 +240,7 @@ def dispatch_upload(
     runner_id: int = 1,
     batch_label: str = "",
     author: str = "",
+    extra_meta: dict = None,
 ) -> bool:
     """Dispatches generated audio bundle to Hugging Face, Telegram, or local ./output/."""
     upload_target = (upload_target or "hf").lower().strip()
@@ -293,6 +294,7 @@ def dispatch_upload(
                     series_title=series_title,
                     chapter_range=chapter_range,
                     package_as_zip=package_zip,
+                    extra_meta=extra_meta,
                 )
                 aud_rec = bundle_res.get("audio") or {}
                 zip_rec = bundle_res.get("chapter_zip") or {}
@@ -580,6 +582,14 @@ def process_single_chapter(
             chapter_range=str(ch_num),
         )
 
+        single_extra_meta = {
+            "chapters": [ch_num],
+            "chapter_number": ch_num,
+            "title": chapters_timeline[0]["title"],
+            "duration_sec": round(float(dur or 0.0), 3),
+            "author": "" if resolved_author == "Author" else resolved_author,
+        }
+
         if defer_upload:
             return {
                 "audio_path": os.path.abspath(audio_path),
@@ -590,13 +600,7 @@ def process_single_chapter(
                 "lrc_path": prep.get("lrc"),
                 "chapter_range": str(ch_num),
                 "series_title": series_title,
-                "extra_meta": {
-                    "chapters": [ch_num],
-                    "chapter_number": ch_num,
-                    "title": chapters_timeline[0]["title"],
-                    "duration_sec": round(float(dur or 0.0), 3),
-                    "author": "" if resolved_author == "Author" else resolved_author,
-                },
+                "extra_meta": single_extra_meta,
                 "_input_file": input_file,
             }
 
@@ -618,6 +622,7 @@ def process_single_chapter(
             runner_id=runner_id,
             batch_label=batch_label,
             author="" if resolved_author == "Author" else resolved_author,
+            extra_meta=single_extra_meta,
         )
 
         if ok and os.path.dirname(os.path.abspath(input_file)).endswith("chapters"):
