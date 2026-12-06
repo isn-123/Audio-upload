@@ -147,6 +147,7 @@ def load_all_novel_chapters(novel_name: str, chapters_zip: str = None, cache_dir
             body_lines = lines
 
         body_clean = clean_display_text("\n".join(body_lines))
+        body_paragraphs = "\n\n".join(clean_display_text(ln) for ln in body_lines if clean_display_text(ln)) or body_clean
         sents = split_into_sentences(body_clean)
         if not sents and body_clean:
             sents = [body_clean]
@@ -154,6 +155,7 @@ def load_all_novel_chapters(novel_name: str, chapters_zip: str = None, cache_dir
         parsed[ch_num] = {
             "number": ch_num,
             "title": title_line,
+            "body_text": body_paragraphs,
             "sentences_display": [title_line] + sents,
             "tokens": full_tokens,
             "opening_tokens": full_tokens[:80],
@@ -1489,6 +1491,64 @@ def _resolve_cached_part_audit(cached_pp: dict, chapters: dict, dur: float) -> t
     return runs, excl_spans
 
 
+def _synthesize_missing_chapter_bundle(
+    *,
+    novel_name: str,
+    ch_num: int,
+    ch_data: dict,
+    out_dir: str,
+) -> dict | None:
+    """Generates an audio bundle for a chapter missing from cached/source MP3s using Fish Audio TTS."""
+    if not ch_data:
+        return None
+    api_key = (os.getenv("FISH_AUDIO_API_KEY") or "").strip()
+    if not api_key:
+        try:
+            api_key = (load_config().get("api_key") or "").strip()
+        except Exception:
+            api_key = ""
+    if not api_key:
+        return None
+
+    os.makedirs(out_dir, exist_ok=True)
+    title_raw = clean_display_text(ch_data.get("title") or f"Chapter {ch_num}")
+    m_sub = re.match(r"^(?:Chapter|Episode)\s*\d+\s*[-–:]+\s*(.+)$", title_raw, re.I)
+    clean_sub = m_sub.group(1).strip() if m_sub else ""
+    header_line = f"Chapter - {ch_num} - {clean_sub}" if clean_sub else f"Chapter - {ch_num}"
+    body_txt = (ch_data.get("body_text") or "").strip()
+    if not body_txt:
+        sents = [s for s in (ch_data.get("sentences_display") or []) if s]
+        body_txt = "\n\n".join(sents[1:] if len(sents) > 1 else sents)
+    if not body_txt:
+        return None
+
+    safe_sub = sanitize_filename_component(clean_sub) if clean_sub else ""
+    fname = f"{sanitize_filename_component(novel_name)} - Chapter {ch_num}" + (f" - {safe_sub}" if safe_sub else "") + ".txt"
+    txt_path = os.path.abspath(os.path.join(out_dir, fname))
+    with open(txt_path, "w", encoding="utf-8") as f:
+        f.write(f"{header_line}\n\n{body_txt}\n")
+
+    from generate_and_upload import process_single_chapter
+
+    cfg = load_config()
+    prev_series = os.environ.get("SERIES_TITLE")
+    os.environ["SERIES_TITLE"] = novel_name
+    try:
+        res = process_single_chapter(
+            txt_path,
+            threads=int(cfg.get("threads", 16) or 16),
+            speed=float(cfg.get("speed", 1.0) or 1.0),
+            upload_target="hf",
+            defer_upload=True,
+        )
+    finally:
+        if prev_series is None:
+            os.environ.pop("SERIES_TITLE", None)
+        else:
+            os.environ["SERIES_TITLE"] = prev_series
+    return res if isinstance(res, dict) else None
+
+
 def reconstruct_novel(
     novel_name: str,
     repo_id: str = "ausable14/DB",
@@ -1510,6 +1570,7 @@ def reconstruct_novel(
     require_cached_audit: bool = False,
     chapters_per_zip: int = None,
     upload_telegram: bool = False,
+    missing_chapters_mode: str = "skip",
 ) -> dict:
     """
     End-to-end reconstruction & alignment verification for `novel_name`.
@@ -1591,6 +1652,9 @@ def reconstruct_novel(
 
     cfg = load_config()
     eff_cpz = int(chapters_per_zip) if chapters_per_zip is not None else int(cfg.get("chapters_per_zip", 50) or 0)
+    missing_mode = (missing_chapters_mode or "skip").lower().strip()
+    if missing_mode not in ("skip", "generate"):
+        missing_mode = "skip"
 
     ngram_index = build_chapter_ngram_index(chapters)
 
@@ -1606,8 +1670,12 @@ def reconstruct_novel(
         "generated_at": _utc_iso(),
         "total_text_chapters": len(chapters),
         "total_audio_sources": len(sorted_items),
+        "missing_chapters_mode": missing_mode,
         "processed_parts": [],
         "skipped_existing_parts": [],
+        "missed_chapters": [],
+        "generated_chapters": [],
+        "skipped_missing_chapters": [],
         "manual_review_items": [],
         "anomalies": [],
     }
@@ -1750,6 +1818,8 @@ def reconstruct_novel(
     prelim_entries = []
     uncovered_ordered = []
     seen_uncovered = set()
+    audio_known_all = set()
+    selected_scope_chs = set()
     for entry in sorted_items:
         a_it = entry["audio_item"]
         raw_name = a_it.get("name", "")
@@ -1758,6 +1828,12 @@ def reconstruct_novel(
             continue
 
         cached_pp = precomputed_audits.get(part_num) if (not audit_only) else None
+        if cached_pp and cached_pp.get("chapter_timeline"):
+            for x in cached_pp["chapter_timeline"]:
+                selected_scope_chs.add(int(x["chapter"]))
+        if nom_start is not None and nom_end is not None:
+            selected_scope_chs.update(range(nom_start, nom_end + 1))
+
         if require_cached_audit and (audit_only or not (cached_pp and cached_pp.get("chapter_timeline"))):
             print(f"[→] Skipping part {part_num:03d}: no cached audit (--require-cached-audit disables Whisper).", flush=True)
             continue
@@ -1767,6 +1843,9 @@ def reconstruct_novel(
             part_known_chs = sorted({int(x["chapter"]) for x in cached_pp["chapter_timeline"]})
         elif nom_start is not None and nom_end is not None:
             part_known_chs = list(range(nom_start, nom_end + 1))
+
+        if part_known_chs:
+            audio_known_all.update(part_known_chs)
 
         part_stitch_targets = set()
         if part_known_chs and pending_stitch_chs:
@@ -1799,6 +1878,21 @@ def reconstruct_novel(
 
         prelim_entries.append((entry, raw_name, part_num, nom_start, nom_end, cached_pp, set(part_known_chs) if part_known_chs else None))
 
+    if missing_mode == "generate":
+        if selected_parts is not None and selected_scope_chs:
+            lo_sc, hi_sc = min(selected_scope_chs), max(selected_scope_chs)
+            candidate_chs = sorted(c for c in (set(chapters.keys()) | selected_scope_chs) if lo_sc <= c <= hi_sc)
+        else:
+            candidate_chs = sorted(set(chapters.keys()) | audio_known_all)
+        uncovered_ordered = []
+        seen_uncovered = set()
+        for c in candidate_chs:
+            if explicit_chapters is not None and c not in explicit_chapters:
+                continue
+            if (force_existing or c not in active_covered) and c not in seen_uncovered:
+                seen_uncovered.add(c)
+                uncovered_ordered.append(c)
+
     target_chapters = set(explicit_chapters) if explicit_chapters is not None else None
     if max_chapters is not None and max_chapters > 0 and not audit_only:
         batch_chs = set(uncovered_ordered[:int(max_chapters)])
@@ -1817,6 +1911,7 @@ def reconstruct_novel(
             print(f"[📦] Daily batch limit={int(max_chapters)}: 0 remaining uncovered chapters in scope.", flush=True)
 
     planned_entries = []
+    produced_ch_nums: set[int] = set()
     for item in prelim_entries:
         _, _, _, _, _, _, p_chs = item
         if target_chapters is not None and p_chs is not None:
@@ -1832,6 +1927,84 @@ def reconstruct_novel(
         if p_chs:
             running_future.update(p_chs if target_chapters is None else p_chs.intersection(target_chapters))
     future_chs_after_part.reverse()
+
+    planned_audio_chs = {int(c) for item in planned_entries if item[6] for c in item[6]}
+    expected_in_run = []
+    if not audit_only:
+        if target_chapters is not None:
+            expected_in_run = sorted(
+                c for c in target_chapters
+                if (selected_parts is None or not selected_scope_chs or (min(selected_scope_chs) <= c <= max(selected_scope_chs)))
+                and (force_existing or c not in covered_ch_set)
+            )
+        elif missing_mode == "generate":
+            expected_in_run = list(uncovered_ordered)
+
+    handled_missing_chs: set[int] = set()
+    synth_dir = os.path.join(work_dir, "tts_missing")
+
+    def _handle_missing_chapters_up_to(limit_ch: int | None = None, excluded_audio_chs: set[int] = None) -> None:
+        nonlocal pending_zip_bundles
+        if audit_only or not expected_in_run:
+            return
+        blocked = excluded_audio_chs or set()
+        pending_miss = [
+            c for c in expected_in_run
+            if c not in handled_missing_chs
+            and c not in produced_ch_nums
+            and c not in blocked
+            and (force_existing or c not in covered_ch_set)
+            and (limit_ch is None or c < limit_ch)
+        ]
+        if not pending_miss:
+            return
+        audit_report["missed_chapters"].extend(pending_miss)
+        if missing_mode == "generate":
+            print(
+                f"\n[⚡] Missing from cached/source audio ({len(pending_miss)} chapter(s)): {pending_miss}. Synthesizing via TTS...",
+                flush=True,
+            )
+            for miss_ch in pending_miss:
+                handled_missing_chs.add(miss_ch)
+                if miss_ch not in chapters:
+                    print(f"  [!] Skipping Chapter {miss_ch}: chapter text not found.", flush=True)
+                    audit_report["skipped_missing_chapters"].append(miss_ch)
+                    continue
+                try:
+                    synth_bundle = _synthesize_missing_chapter_bundle(
+                        novel_name=novel_name,
+                        ch_num=miss_ch,
+                        ch_data=chapters[miss_ch],
+                        out_dir=synth_dir,
+                    )
+                except Exception as syn_err:
+                    print(f"  [!] Warning synthesizing Chapter {miss_ch}: {syn_err}", flush=True)
+                    synth_bundle = None
+                if synth_bundle:
+                    produced_ch_nums.add(miss_ch)
+                    audit_report["generated_chapters"].append(miss_ch)
+                    if upload_hf:
+                        if eff_cpz > 0 and split_chapters:
+                            pending_zip_bundles.append(synth_bundle)
+                            while len(pending_zip_bundles) >= eff_cpz:
+                                chunk_bundles = pending_zip_bundles[:eff_cpz]
+                                pending_zip_bundles = pending_zip_bundles[eff_cpz:]
+                                _flush_bundle_chunk(chunk_bundles, use_zip=True)
+                        else:
+                            _flush_bundle_chunk([synth_bundle], use_zip=False)
+                else:
+                    print(
+                        f"  [→] Skipping missing Chapter {miss_ch} (TTS synthesis unavailable / no FISH_AUDIO_API_KEY).",
+                        flush=True,
+                    )
+                    audit_report["skipped_missing_chapters"].append(miss_ch)
+        else:
+            handled_missing_chs.update(pending_miss)
+            print(
+                f"[→] Skipping {len(pending_miss)} missing chapter(s) absent from cached/source audio: {pending_miss}",
+                flush=True,
+            )
+            audit_report["skipped_missing_chapters"].extend(pending_miss)
 
     for entry_idx, (entry, raw_name, part_num, nom_start, nom_end, cached_pp, _) in enumerate(planned_entries):
         a_it = entry["audio_item"]
@@ -2120,6 +2293,7 @@ def reconstruct_novel(
                 if not (upload_hf and eff_cpz > 0 and split_chapters):
                     temp_opus_files.append(bundle["audio_path"])
                 part_bundles.append(bundle)
+                produced_ch_nums.add(ch_num)
 
                 # Cache boundary chapter state within slice before temp files are cleaned
                 b_dur = (bundle.get("extra_meta") or {}).get("duration_sec", cur_est_dur)
@@ -2167,7 +2341,14 @@ def reconstruct_novel(
                     err_label=raw_name,
                 )
             )
+            produced_ch_nums.update(int(r["chapter"]) for r in runs)
             part_summary["chapters_split"] = False
+
+        if runs:
+            _handle_missing_chapters_up_to(
+                limit_ch=min(int(r["chapter"]) for r in runs),
+                excluded_audio_chs=planned_audio_chs,
+            )
 
         if upload_hf and part_bundles:
             if eff_cpz > 0 and split_chapters:
@@ -2206,10 +2387,15 @@ def reconstruct_novel(
                     err_label=f"{dm.get('raw_name', '')} Chapter {ch_n}",
                 ))
         if leftover_bundles:
+            produced_ch_nums.update(
+                int(b["chapter_range"]) for b in leftover_bundles if str(b.get("chapter_range", "")).isdigit()
+            )
             if eff_cpz > 0 and split_chapters:
                 pending_zip_bundles.extend(leftover_bundles)
             else:
                 _flush_bundle_chunk(leftover_bundles, use_zip=False)
+
+    _handle_missing_chapters_up_to(limit_ch=None, excluded_audio_chs=set())
 
     if upload_hf and not audit_only and pending_zip_bundles:
         pending_zip_bundles.sort(
@@ -2237,6 +2423,9 @@ def generate_markdown_audit_report(audit_report: dict, out_md_path: str) -> str:
         f"- **Total Audio Sources:** {audit_report.get('total_audio_sources', 0)}",
         f"- **Processed Parts:** {len(audit_report.get('processed_parts', []))}",
         f"- **Skipped Existing Parts:** {len(audit_report.get('skipped_existing_parts', []))}",
+        f"- **Missed Chapters:** {audit_report.get('missed_chapters', [])}",
+        f"- **Generated Chapters (TTS):** {audit_report.get('generated_chapters', [])}",
+        f"- **Skipped Missing Chapters:** {audit_report.get('skipped_missing_chapters', [])}",
         f"- **Manual Review Flags:** {len(audit_report.get('manual_review_items', []))}",
         "",
         "## Anomalies Detected",
@@ -2547,6 +2736,7 @@ if __name__ == "__main__":
     parser.add_argument("--require-cached-audit", action="store_true", help="Skip any part lacking a cached timeline instead of running Whisper")
     parser.add_argument("--chapters-per-zip", type=int, default=None, help="Chapters per uncompressed ZIP bundle (default from config.json, 0 = upload loose per-chapter files)")
     parser.add_argument("--upload-telegram", action="store_true", help="Also upload created multi-chapter ZIP bundles to Telegram")
+    parser.add_argument("--missing-chapters", choices=["skip", "generate"], default="skip", help="How to handle chapters absent from source/cached audio: skip cleanly or synthesize via TTS")
     args = parser.parse_args()
 
     ch_zip = args.chapters_zip
@@ -2612,5 +2802,6 @@ if __name__ == "__main__":
         require_cached_audit=args.require_cached_audit,
         chapters_per_zip=args.chapters_per_zip,
         upload_telegram=args.upload_telegram,
+        missing_chapters_mode=args.missing_chapters,
     )
     print(json.dumps(report, indent=2, ensure_ascii=False))

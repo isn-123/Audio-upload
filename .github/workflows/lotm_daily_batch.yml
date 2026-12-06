@@ -41,6 +41,14 @@ on:
         required: false
         type: boolean
         default: false
+      missing_chapters:
+        description: 'Handle chapters missed from cached audio (generate via Fish Audio TTS or skip)'
+        required: false
+        type: choice
+        options:
+          - generate
+          - skip
+        default: 'generate'
 
 concurrency:
   group: lotm-daily-batch
@@ -98,6 +106,7 @@ jobs:
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           GH_PAT: ${{ secrets.GH_PAT }}
+          FISH_AUDIO_API_KEY: ${{ secrets.FISH_AUDIO_API_KEY }}
           HF_REPO: ausable14/DB
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -110,6 +119,7 @@ jobs:
           INPUT_PARTS: ${{ github.event.inputs.parts || '' }}
           INPUT_CPZ: ${{ github.event.inputs.chapters_per_zip || '50' }}
           INPUT_UPLOAD_TG: ${{ github.event.inputs.upload_telegram || 'true' }}
+          INPUT_MISSING_CHS: ${{ github.event.inputs.missing_chapters || 'generate' }}
         run: |
           mkdir -p artifacts_out
           CMD=(
@@ -118,6 +128,7 @@ jobs:
             --from-audit audits/lotm_precomputed.json
             --require-cached-audit
             --chapters-per-zip "$INPUT_CPZ"
+            --missing-chapters "$INPUT_MISSING_CHS"
             --audit-out artifacts_out/lotm_batch_audit.json
           )
           if [ "$INPUT_UPLOAD_TG" = "true" ]; then
@@ -143,7 +154,7 @@ jobs:
           if os.path.exists(audit_p):
               with open(audit_p, "r", encoding="utf-8") as f:
                   data = json.load(f)
-              uploaded = sum(int(p.get("chapter_files_generated", 0)) for p in data.get("processed_parts", []))
+              uploaded = sum(int(p.get("chapter_files_generated", 0)) for p in data.get("processed_parts", [])) + len(data.get("generated_chapters", []))
           if os.path.exists("artifacts_out/repackaged.flag"):
               uploaded = max(uploaded, 1)
           print(f"Chapters uploaded/repackaged indicator: {uploaded}")

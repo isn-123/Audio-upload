@@ -1870,14 +1870,14 @@ class TestOptimizationReconstructionAndSync(unittest.TestCase):
             "Lord of the Mysteries/sub1.dat",
         ])
 
-    def test_lotm_precomputed_audit_covers_parts_1_to_21_cleanly(self):
+    def test_lotm_precomputed_audit_covers_parts_1_to_33_cleanly(self):
         audit_path = os.path.join(REPO_ROOT, "audits", "lotm_precomputed.json")
         self.assertTrue(os.path.exists(audit_path))
         with open(audit_path, "r", encoding="utf-8") as f:
             data = json.load(f)
         self.assertEqual(data.get("novel"), "Lord of the Mysteries")
         pps = data.get("processed_parts", [])
-        self.assertEqual([p["part"] for p in pps], list(range(1, 22)))
+        self.assertEqual([p["part"] for p in pps], list(range(1, 34)))
 
         all_chs = set()
         by_part = {}
@@ -1894,10 +1894,10 @@ class TestOptimizationReconstructionAndSync(unittest.TestCase):
                 all_chs.add(int(item["chapter"]))
             by_part[pnum] = pp
 
-        self.assertEqual(len(all_chs), 895)
+        self.assertEqual(len(all_chs), 1361)
         self.assertEqual(min(all_chs), 1)
-        self.assertEqual(max(all_chs), 915)
-        # Key anomaly & boundary checks
+        self.assertEqual(max(all_chs), 1401)
+        # Key anomaly & boundary checks (Parts 1-21)
         self.assertEqual(by_part[1]["chapter_timeline"][0]["start"], 65.0)
         self.assertEqual(by_part[15]["chapter_timeline"][0], {"chapter": 634, "start": 0.0, "end": 815.0, "confidence": 1.0})
         ch835 = next(x for x in by_part[19]["chapter_timeline"] if x["chapter"] == 835)
@@ -1906,6 +1906,23 @@ class TestOptimizationReconstructionAndSync(unittest.TestCase):
         self.assertEqual(ch873["start"], 19826.0)
         self.assertEqual(by_part[21]["chapter_timeline"][-1]["chapter"], 915)
         self.assertEqual(by_part[21]["chapter_timeline"][-1]["end"], 20585.0)
+        # Key boundary, shift fix, and missing-chapter checks (Parts 22-33)
+        self.assertEqual(by_part[22]["chapter_timeline"][0], {"chapter": 935, "start": 176.0, "end": 964.0, "confidence": 1.0})
+        self.assertEqual(by_part[23]["chapter_timeline"][0], {"chapter": 977, "start": 0.0, "end": 586.0, "confidence": 1.0})
+        self.assertEqual(by_part[25]["chapter_timeline"][0], {"chapter": 1062, "start": 64.0, "end": 699.0, "confidence": 1.0})
+        self.assertEqual(by_part[25]["chapter_timeline"][1], {"chapter": 1063, "start": 699.0, "end": 1529.0, "confidence": 1.0})
+        self.assertEqual(by_part[28]["chapter_timeline"][0], {"chapter": 1169, "start": 0.0, "end": 844.0, "confidence": 1.0})
+        self.assertEqual(by_part[29]["chapter_timeline"][0], {"chapter": 1211, "start": 85.0, "end": 795.0, "confidence": 1.0})
+        self.assertEqual(by_part[29]["chapter_timeline"][-1]["chapter"], 1250)
+        self.assertEqual(by_part[29]["skipped_chapters"], [1251])
+        self.assertTrue(by_part[30]["needs_manual_review"])
+        self.assertEqual(by_part[30]["chapter_timeline"][0], {"chapter": 1252, "start": 630.0, "end": 1443.0, "confidence": 1.0})
+        self.assertEqual(by_part[31]["chapter_timeline"][0], {"chapter": 1259, "start": 0.0, "end": 152.0, "confidence": 1.0})
+        self.assertEqual(by_part[32]["chapter_timeline"][0], {"chapter": 1313, "start": 2.0, "end": 727.0, "confidence": 1.0})
+        self.assertEqual(by_part[32]["chapter_timeline"][1], {"chapter": 1314, "start": 727.0, "end": 1581.0, "confidence": 1.0})
+        self.assertEqual(by_part[33]["chapter_timeline"][0], {"chapter": 1350, "start": 0.0, "end": 581.0, "confidence": 1.0})
+        self.assertEqual(by_part[33]["chapter_timeline"][-1]["chapter"], 1401)
+        self.assertIsNone(by_part[33]["chapter_timeline"][-1]["end"])
 
     def test_reconstruct_batch_chapters_and_require_cached_audit_skips_whisper(self):
         import contextlib
@@ -3055,6 +3072,166 @@ class TestShadowSlaveRentryAutoPipeline(unittest.TestCase):
         all_src = "\n".join("".join(cell.get("source", [])) for cell in pushed_nbs[0]["cells"])
         self.assertIn('os.environ["NOVELS_STREAM_API_KEY"] = "ns_kaggle_key"', all_src)
         self.assertIn("TRIGGER_SYNC = True", all_src)
+
+    def test_reconstruct_novel_missing_chapters_skip_vs_generate_tts(self):
+        import shutil
+        import reconstruct_audiobooks as ra
+
+        fake_chapters = {}
+        for ch in range(1, 7):
+            txt = " ".join(f"klein chapter{ch} word{i}" for i in range(42))
+            fake_chapters[ch] = {
+                "number": ch,
+                "title": f"Chapter {ch} - Title {ch}",
+                "body_text": txt,
+                "sentences_display": [f"Chapter {ch} - Title {ch}", txt],
+                "tokens": ra._norm_tokens(txt),
+                "opening_tokens": ra._norm_tokens(txt)[:24],
+            }
+
+        fake_discovered = {
+            "audio_items": [
+                {"audio_item": {"id": "p1", "name": "001 - Lord of the Mysteries chapter 1-2.mp3", "size": 0, "download": "https://dl.example/p1.mp3"}},
+                {"audio_item": {"id": "p2", "name": "002 - Lord of the Mysteries chapter 4-5.mp3", "size": 0, "download": "https://dl.example/p2.mp3"}},
+            ]
+        }
+        # Chapter 3 (between P1 & P2) and Chapter 6 (trailing) are absent from cached audio
+        cached_doc = {
+            "novel": "Lord of the Mysteries",
+            "processed_parts": [
+                {"part": 1, "chapter_timeline": [{"chapter": 1, "start": 0.0, "end": 60.0}, {"chapter": 2, "start": 60.0, "end": 120.0}], "excluded_spans": []},
+                {"part": 2, "chapter_timeline": [{"chapter": 4, "start": 0.0, "end": 60.0}, {"chapter": 5, "start": 60.0, "end": 120.0}], "excluded_spans": []},
+            ],
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            audit_json = os.path.join(tmp, "cached.json")
+            with open(audit_json, "w", encoding="utf-8") as f:
+                json.dump(cached_doc, f)
+            src_mp3 = os.path.join(tmp, "sample.mp3")
+            with open(src_mp3, "wb") as f:
+                f.write(b"\xff\xfb\x90\x00" * 512)
+
+            def fake_dl(url, dest_path, expected_size=None, retries=4):
+                shutil.copy2(src_mp3, dest_path)
+
+            def fake_reencode(s_mp3, keeps, out_opus, **kw):
+                with open(out_opus, "wb") as f:
+                    f.write(b"OggS" * 512)
+                return True
+
+            def fake_thumb(**kw):
+                with open(kw["output_path"], "wb") as f:
+                    f.write(b"RIFF\x00\x00\x00\x00WEBPVP8 ")
+                return True
+
+            def fake_synth(*, novel_name, ch_num, ch_data, out_dir):
+                os.makedirs(out_dir, exist_ok=True)
+                op = os.path.join(out_dir, f"tts_{ch_num}.opus")
+                cov = os.path.join(out_dir, f"tts_{ch_num}_cover.webp")
+                with open(op, "wb") as f:
+                    f.write(b"OggS" * 256)
+                with open(cov, "wb") as f:
+                    f.write(b"RIFF\x00\x00\x00\x00WEBPVP8 ")
+                return {
+                    "audio_path": op,
+                    "cover_path": cov,
+                    "subtitles_path": None,
+                    "timeline_path": None,
+                    "srt_path": None,
+                    "lrc_path": None,
+                    "chapter_range": str(ch_num),
+                    "series_title": novel_name,
+                    "extra_meta": {"chapters": [ch_num], "duration_sec": 75.0},
+                }
+
+            # 1) skip mode: uploads [1, 2, 4, 5], records [3, 6] as skipped
+            skip_batches = []
+            with patch.dict(os.environ, {"HF_TOKEN": "hf_dummy"}), \
+                 patch.object(ra, "load_all_novel_chapters", return_value=(fake_chapters, fake_discovered)), \
+                 patch.object(ra, "ensure_novel_assets", return_value={}), \
+                 patch.object(ra, "ensure_novel_font", return_value=None), \
+                 patch.object(ra, "fetch_hf_db_records", return_value=[]), \
+                 patch.object(ra, "generate_series_assets_bundle", return_value={}), \
+                 patch.object(ra, "_stream_download_with_retry", side_effect=fake_dl), \
+                 patch.object(ra, "get_audio_duration", return_value=120.0), \
+                 patch.object(ra, "_reencode_keep_intervals_to_opus", side_effect=fake_reencode), \
+                 patch.object(ra, "generate_chapter_thumbnail", side_effect=fake_thumb), \
+                 patch.object(ra, "embed_chapters_into_audio", return_value=True), \
+                 patch.object(ra, "embed_cover_in_audio", return_value=True), \
+                 patch.object(ra, "upload_bundles_batch_to_hf", side_effect=lambda *, bundles, **kw: skip_batches.append([int(b["chapter_range"]) for b in bundles]) or []):
+                rep_skip = ra.reconstruct_novel(
+                    novel_name="Lord of the Mysteries",
+                    work_dir=os.path.join(tmp, "w_skip"),
+                    from_audit=audit_json,
+                    chapters_filter="1-6",
+                    require_cached_audit=True,
+                    chapters_per_zip=50,
+                    missing_chapters_mode="skip",
+                )
+            self.assertEqual(skip_batches, [[1, 2, 4, 5]])
+            self.assertEqual(rep_skip["missed_chapters"], [3, 6])
+            self.assertEqual(rep_skip["skipped_missing_chapters"], [3, 6])
+            self.assertEqual(rep_skip["generated_chapters"], [])
+
+            # 2) generate mode: synthesizes [3, 6] via TTS in chronological order alongside [1, 2, 4, 5]
+            gen_batches = []
+            with patch.dict(os.environ, {"HF_TOKEN": "hf_dummy"}), \
+                 patch.object(ra, "load_all_novel_chapters", return_value=(fake_chapters, fake_discovered)), \
+                 patch.object(ra, "ensure_novel_assets", return_value={}), \
+                 patch.object(ra, "ensure_novel_font", return_value=None), \
+                 patch.object(ra, "fetch_hf_db_records", return_value=[]), \
+                 patch.object(ra, "generate_series_assets_bundle", return_value={}), \
+                 patch.object(ra, "_stream_download_with_retry", side_effect=fake_dl), \
+                 patch.object(ra, "get_audio_duration", return_value=120.0), \
+                 patch.object(ra, "_reencode_keep_intervals_to_opus", side_effect=fake_reencode), \
+                 patch.object(ra, "generate_chapter_thumbnail", side_effect=fake_thumb), \
+                 patch.object(ra, "embed_chapters_into_audio", return_value=True), \
+                 patch.object(ra, "embed_cover_in_audio", return_value=True), \
+                 patch.object(ra, "_synthesize_missing_chapter_bundle", side_effect=fake_synth), \
+                 patch.object(ra, "upload_bundles_batch_to_hf", side_effect=lambda *, bundles, **kw: gen_batches.append([int(b["chapter_range"]) for b in bundles]) or []):
+                rep_gen = ra.reconstruct_novel(
+                    novel_name="Lord of the Mysteries",
+                    work_dir=os.path.join(tmp, "w_gen"),
+                    from_audit=audit_json,
+                    chapters_filter="1-6",
+                    require_cached_audit=True,
+                    chapters_per_zip=50,
+                    missing_chapters_mode="generate",
+                )
+            self.assertEqual(gen_batches, [[1, 2, 3, 4, 5, 6]])
+            self.assertEqual(rep_gen["missed_chapters"], [3, 6])
+            self.assertEqual(rep_gen["generated_chapters"], [3, 6])
+            self.assertEqual(rep_gen["skipped_missing_chapters"], [])
+
+            # 3) generate mode gracefully skips when FISH_AUDIO_API_KEY is absent
+            nofish_batches = []
+            with patch.dict(os.environ, {"HF_TOKEN": "hf_dummy", "FISH_AUDIO_API_KEY": ""}, clear=False), \
+                 patch.object(ra, "load_config", return_value={"api_key": "", "chapters_per_zip": 50}), \
+                 patch.object(ra, "load_all_novel_chapters", return_value=(fake_chapters, fake_discovered)), \
+                 patch.object(ra, "ensure_novel_assets", return_value={}), \
+                 patch.object(ra, "ensure_novel_font", return_value=None), \
+                 patch.object(ra, "fetch_hf_db_records", return_value=[]), \
+                 patch.object(ra, "generate_series_assets_bundle", return_value={}), \
+                 patch.object(ra, "_stream_download_with_retry", side_effect=fake_dl), \
+                 patch.object(ra, "get_audio_duration", return_value=120.0), \
+                 patch.object(ra, "_reencode_keep_intervals_to_opus", side_effect=fake_reencode), \
+                 patch.object(ra, "generate_chapter_thumbnail", side_effect=fake_thumb), \
+                 patch.object(ra, "embed_chapters_into_audio", return_value=True), \
+                 patch.object(ra, "embed_cover_in_audio", return_value=True), \
+                 patch.object(ra, "upload_bundles_batch_to_hf", side_effect=lambda *, bundles, **kw: nofish_batches.append([int(b["chapter_range"]) for b in bundles]) or []):
+                rep_nofish = ra.reconstruct_novel(
+                    novel_name="Lord of the Mysteries",
+                    work_dir=os.path.join(tmp, "w_nofish"),
+                    from_audit=audit_json,
+                    chapters_filter="1-6",
+                    require_cached_audit=True,
+                    chapters_per_zip=50,
+                    missing_chapters_mode="generate",
+                )
+            self.assertEqual(nofish_batches, [[1, 2, 4, 5]])
+            self.assertEqual(rep_nofish["generated_chapters"], [])
+            self.assertEqual(rep_nofish["skipped_missing_chapters"], [3, 6])
 
 
 if __name__ == "__main__":
