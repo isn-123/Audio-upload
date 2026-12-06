@@ -31,6 +31,7 @@ from audio_utils import (
     stitch_audio,
 )
 from audiobook_generator import generate_cover_image
+from cover_generator import extract_episode_subtitle
 from hf_uploader import package_chapters_bundle_into_zip, upload_zip_bundles_to_hf
 from telegram_tracker import notify_hf_complete, notify_job_start, notify_progress, notify_telegram_complete
 from telegram_uploader import (
@@ -520,10 +521,18 @@ def process_single_chapter(
     notify_job_start(series_title, f"Chapter {ch_num}", runner_id=runner_id, batch_label=batch_label)
 
     audio_path = None if force_tts else _find_existing_chapter_audio(ch_num)
+    reused_audio = bool(audio_path)
     if audio_path:
         print(f"[✓] Reusing existing chapter audio: {audio_path}", flush=True)
     else:
-        audio_path = _synthesize_chapter(input_file, threads, speed, target_format, extra_flags=gen_flags)
+        prev_series_env = os.environ.get("SERIES_TITLE")
+        if series_title and series_title not in ("Novel Audiobook", "Audiobook") and not prev_series_env:
+            os.environ["SERIES_TITLE"] = series_title
+        try:
+            audio_path = _synthesize_chapter(input_file, threads, speed, target_format, extra_flags=gen_flags)
+        finally:
+            if not prev_series_env and series_title and series_title not in ("Novel Audiobook", "Audiobook"):
+                os.environ.pop("SERIES_TITLE", None)
         if not audio_path:
             print(f"[✗] Audiobook synthesis failed for {input_file}", flush=True)
             return False
@@ -532,8 +541,8 @@ def process_single_chapter(
         resolved_author = _resolve_novel_author(series_title, default="Author")
         base = os.path.splitext(audio_path)[0]
         cov_ext = str(load_config().get("cover_format", "webp")).lower().lstrip(".") or "webp"
-        cover_path = next((p for p in [f"{base}_cover.{cov_ext}", f"{base}_cover.webp", f"{base}_cover.jpg"] if os.path.exists(p)), None)
-        if not cover_path:
+        existing_cover = next((p for p in [f"{base}_cover.{cov_ext}", f"{base}_cover.webp", f"{base}_cover.jpg"] if os.path.exists(p)), None)
+        if not reused_audio or not existing_cover:
             cover_path = os.path.abspath(f"{base}_cover.{cov_ext}")
             generate_cover_image(
                 series_title=series_title,
@@ -544,11 +553,13 @@ def process_single_chapter(
                 cache_dir=".",
                 input_dir="novel",
             )
+        else:
+            cover_path = existing_cover
 
         subtitles_path = f"{base}_subtitles.json" if os.path.exists(f"{base}_subtitles.json") else None
         dur = get_audio_duration(audio_path) or 0.0
         timeline_path = os.path.abspath(f"{base}_timeline.json")
-        clean_t = re.sub(r"^(?:Chapter|Episode|Ch|Ep)\s*\d+\s*[-_ :]+", "", ch_title, flags=re.I).strip()
+        clean_t = extract_episode_subtitle(ch_title)
         chapters_timeline = [{
             "number": ch_num,
             "title": clean_t or ch_title,

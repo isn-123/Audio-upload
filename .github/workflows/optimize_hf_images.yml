@@ -27,6 +27,19 @@ on:
         required: false
         type: boolean
         default: true
+      novels:
+        description: 'Optional pipe-separated novel titles (leave empty for all defaults)'
+        required: false
+        default: ''
+      chapters:
+        description: 'Optional chapter filter for thumbnail refresh (e.g. 3263)'
+        required: false
+        default: ''
+      skip_image_optimization:
+        description: 'Skip full HF WebP optimization scan when only regenerating covers/thumbs'
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   optimize-and-covers:
@@ -47,6 +60,7 @@ jobs:
           pip install -r requirements.txt
 
       - name: Run One-Time HF Image WebP Optimization
+        if: ${{ github.event.inputs.skip_image_optimization != 'true' }}
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_REPO: ausable14/DB
@@ -65,8 +79,18 @@ jobs:
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_REPO: ausable14/DB
+          INPUT_NOVELS: ${{ github.event.inputs.novels || '' }}
+          INPUT_CHAPTERS: ${{ github.event.inputs.chapters || '' }}
         run: |
-          python3 -u cover_generator.py --refresh-thumbnails --out-dir ./output_covers
+          CMD=(python3 -u cover_generator.py --refresh-thumbnails --out-dir ./output_covers)
+          if [ -n "$INPUT_NOVELS" ]; then
+            IFS='|' read -r -a NOVEL_ARR <<< "$INPUT_NOVELS"
+            CMD+=(--novels "${NOVEL_ARR[@]}")
+          fi
+          if [ -n "$INPUT_CHAPTERS" ]; then
+            CMD+=(--chapters "$INPUT_CHAPTERS")
+          fi
+          "${CMD[@]}"
 
       - name: Trigger NovelsStream Sync & Verify Website
         if: ${{ github.event.inputs.trigger_sync != 'false' }}

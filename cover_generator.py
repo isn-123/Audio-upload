@@ -22,7 +22,7 @@ def extract_episode_subtitle(chapter_title: str) -> str:
     if not chapter_title:
         return ""
     stripped = re.sub(
-        r"^(?:Vol(?:ume)?s?\.?\s*\d+\s*[-_:|–—]*\s*)?(?:Chapters?|Ch\.?|Episodes?|Ep\.?|Parts?|Pt\.?)\s*\d+(?:\s*[-–]\s*\d+)?(?:\.\d+)?(?:\s*[-_:|–—]+\s*)?",
+        r"^(?:Vol(?:ume)?s?\.?\s*\d+\s*[-_:|–—]*\s*)?(?:Chapters?|Ch\.?|Episodes?|Ep\.?|Parts?|Pt\.?)\s*(?:[-–—:]\s*)?\d+(?:\s*[-–]\s*\d+)?(?:\.\d+)?(?:\s*[-_:|–—]+\s*)?",
         "",
         str(chapter_title).strip(),
         flags=re.IGNORECASE,
@@ -923,6 +923,30 @@ def _parse_chapter_thumb_metadata(series_title: str, original_name: str, db_reco
     }
 
 
+def _parse_chapter_filter(chapters_spec: str | None) -> set[str] | None:
+    """Parses a chapter filter like '3263' or '3260-3263,3265' into normalized chapter strings."""
+    if not chapters_spec:
+        return None
+    raw = str(chapters_spec).strip()
+    if not raw:
+        return None
+    allowed: set[str] = set()
+    for part in raw.split(","):
+        tok = part.strip()
+        if not tok:
+            continue
+        m_rng = re.fullmatch(r"(\d+)\s*[-–]\s*(\d+)", tok)
+        if m_rng:
+            a, b = int(m_rng.group(1)), int(m_rng.group(2))
+            if a <= b and (b - a) <= 5000:
+                for n in range(a, b + 1):
+                    allowed.add(str(n))
+            allowed.add(f"{a}-{b}")
+            continue
+        allowed.add(tok.lstrip("0") or "0" if tok.isdigit() else tok)
+    return allowed or None
+
+
 def refresh_hf_series_assets_and_thumbnails(
     series_title: str,
     repo_id: str = None,
@@ -930,6 +954,7 @@ def refresh_hf_series_assets_and_thumbnails(
     out_dir: str = "./output_covers",
     refresh_chapter_thumbs: bool = True,
     delete_superseded: bool = False,
+    chapter_filter: str = None,
 ) -> dict:
     """
     Regenerates series cover.webp, poster.webp, and all existing chapter thumbnails
@@ -1036,12 +1061,15 @@ def refresh_hf_series_assets_and_thumbnails(
 
     # 3. Regenerate existing chapter thumbnails
     refreshed_thumbs = 0
+    allowed_chapters = _parse_chapter_filter(chapter_filter)
     if refresh_chapter_thumbs:
         for idx, rec in enumerate(list(db_records)):
             if rec.get("role") != "cover":
                 continue
             orig_name = rec.get("original_name") or ""
             meta = _parse_chapter_thumb_metadata(series_title, orig_name, db_records)
+            if allowed_chapters is not None and str(meta.get("chapter_number") or "").strip() not in allowed_chapters:
+                continue
             out_thumb = os.path.join(work_dir, meta["target_name"])
             ok = generate_chapter_thumbnail(
                 series_title=series_title,
@@ -1127,6 +1155,7 @@ if __name__ == "__main__":
     parser.add_argument("--out-dir", default="./output_covers")
     parser.add_argument("--upload-hf", action="store_true", help="Upload generated series cover.webp & poster.webp to HF.")
     parser.add_argument("--refresh-thumbnails", action="store_true", help="Also regenerate and replace all existing chapter thumbnails on HF in 1 atomic commit per novel.")
+    parser.add_argument("--chapters", default="", help="Optional comma/range chapter filter (e.g. '3263' or '3260-3263') when refreshing thumbnails.")
     parser.add_argument("--delete-superseded", action="store_true", help="Explicitly delete old replaced blobs during refresh (off by default).")
     parser.add_argument("--repo", default=os.getenv("HF_REPO", "ausable14/DB"))
     args = parser.parse_args()
@@ -1142,6 +1171,7 @@ if __name__ == "__main__":
                 out_dir=args.out_dir,
                 refresh_chapter_thumbs=True,
                 delete_superseded=args.delete_superseded,
+                chapter_filter=args.chapters or None,
             )
         else:
             r = generate_series_assets_bundle(n, out_dir=args.out_dir, upload_to_hf_repo=(args.repo if args.upload_hf else None), hf_token=tok)

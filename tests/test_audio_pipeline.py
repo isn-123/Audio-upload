@@ -3233,6 +3233,141 @@ class TestShadowSlaveRentryAutoPipeline(unittest.TestCase):
             self.assertEqual(rep_nofish["generated_chapters"], [])
             self.assertEqual(rep_nofish["skipped_missing_chapters"], [3, 6])
 
+    def test_audiobook_generator_plain_txt_resolves_series_and_chapter_number(self):
+        import audiobook_generator as ag
+        import cover_generator as cg
+
+        # Plain filename with series & chapter number, no ComicInfo.xml and no SERIES_TITLE env
+        with patch.dict(os.environ, {"SERIES_TITLE": ""}, clear=False):
+            m1 = ag.resolve_chapter_metadata(
+                {},
+                file_title="Shadow Slave - Chapter 3263 - Fallen Tyrant",
+                input_path="/tmp/chapters/Shadow Slave - Chapter 3263 - Fallen Tyrant.txt",
+            )
+        self.assertEqual(m1["series"], "Shadow Slave")
+        self.assertEqual(m1["number"], "3263")
+        self.assertEqual(m1["title"], "Chapter 3263 - Fallen Tyrant")
+        self.assertEqual(cg.extract_episode_subtitle(m1["title"]), "Fallen Tyrant")
+
+        # Heading using "Chapter - N - Title" hyphen syntax with SERIES_TITLE env override
+        m2 = ag.resolve_chapter_metadata(
+            {},
+            file_title="Chapter - 3263 - Fallen Tyrant",
+            input_path="/tmp/Shadow Slave - Chapter 3263 - Fallen Tyrant.txt",
+            series_env="Shadow Slave",
+        )
+        self.assertEqual(m2["series"], "Shadow Slave")
+        self.assertEqual(m2["number"], "3263")
+        self.assertEqual(cg.extract_episode_subtitle(m2["title"]), "Fallen Tyrant")
+
+        # ComicInfo.xml metadata takes precedence
+        m3 = ag.resolve_chapter_metadata(
+            {"series": "Lord of the Mysteries", "title": "The Demoness of Pleasure", "writer": "Cuttlefish", "number": "200"},
+            file_title="Ignored",
+            input_path="/tmp/ignored.zip",
+        )
+        self.assertEqual(m3, {
+            "series": "Lord of the Mysteries",
+            "title": "The Demoness of Pleasure",
+            "writer": "Cuttlefish",
+            "number": "200",
+        })
+
+        # End-to-end audiobook_generator.main() passes 3263 & Shadow Slave (never "1" / "Audiobook")
+        with tempfile.TemporaryDirectory() as tmp:
+            txt_path = os.path.join(tmp, "Shadow Slave - Chapter 3263 - Fallen Tyrant.txt")
+            with open(txt_path, "w", encoding="utf-8") as f:
+                f.write("Chapter - 3263 - Fallen Tyrant\n\nSunny stepped calmly into the swirling mist.")
+            out_opus = os.path.join(tmp, "out.opus")
+
+            cov_calls = []
+
+            def fake_cov(**kw):
+                cov_calls.append(kw)
+                with open(kw["output_jpg_path"], "wb") as cf:
+                    cf.write(b"RIFF\x00\x00\x00\x00WEBPVP8 ")
+                return True
+
+            def fake_subproc(cmd, **_kw):
+                out_f = cmd[-1]
+                if out_f.endswith(".opus"):
+                    with open(out_f, "wb") as af:
+                        af.write(b"OggS" + b"\x00" * 128)
+                res = MagicMock()
+                res.returncode = 0
+                res.stderr = ""
+                return res
+
+            with patch.dict(os.environ, {"SERIES_TITLE": ""}, clear=False), \
+                 patch.object(ag, "load_config", return_value={"format": "opus", "bitrate": 64, "threads": 1, "speed": 1.0, "model": "s2.1-pro-free", "latency": "balanced", "max_words_per_chunk": 100, "expressions": False, "voice_id": "v1", "api_key": "k_test"}), \
+                 patch.object(ag, "check_ffmpeg", return_value=True), \
+                 patch("novel_info_manager.get_novel_info", return_value={"author": "Guiltythree"}), \
+                 patch.object(ag, "call_tts_api", return_value=b"OggS" + b"\x00" * 128), \
+                 patch.object(ag, "get_audio_duration", return_value=5.0), \
+                 patch.object(ag, "generate_cover_image", side_effect=fake_cov), \
+                 patch.object(ag.subprocess, "run", side_effect=fake_subproc), \
+                 patch.object(ag, "embed_chapters_into_audio", return_value=True), \
+                 patch.object(ag, "embed_cover_in_audio", return_value=True), \
+                 patch.object(sys, "argv", ["audiobook_generator.py", "-i", txt_path, "-o", out_opus, "-k", "k_test", "-t", "1"]):
+                ag.main()
+
+            self.assertEqual(len(cov_calls), 1)
+            self.assertEqual(cov_calls[0]["series_title"], "Shadow Slave")
+            self.assertEqual(cov_calls[0]["chapter_number"], "3263")
+            self.assertEqual(cov_calls[0]["chapter_title"], "Chapter 3263 - Fallen Tyrant")
+            self.assertEqual(cov_calls[0]["author"], "Guiltythree")
+
+    def test_process_single_chapter_regenerates_stale_cover_and_parse_filter(self):
+        import cover_generator as cg
+        import generate_and_upload as gau
+
+        self.assertEqual(cg._parse_chapter_filter("3263"), {"3263"})
+        self.assertEqual(cg._parse_chapter_filter("3260-3262, 3265"), {"3260", "3261", "3262", "3260-3262", "3265"})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ch_file = os.path.join(tmp, "Shadow Slave - Chapter 3263 - Fallen Tyrant.txt")
+            with open(ch_file, "w", encoding="utf-8") as f:
+                f.write("Chapter - 3263 - Fallen Tyrant\n\nSunny smiled.")
+
+            base = os.path.splitext(ch_file)[0]
+            stale_cov = f"{base}_cover.webp"
+
+            def fake_synth(input_file, *_args, **_kw):
+                ap = f"{os.path.splitext(input_file)[0]}.opus"
+                with open(ap, "wb") as f:
+                    f.write(b"OggS" + b"\x00" * 512)
+                # Simulate an existing/stale cover already sitting beside the opus
+                with open(stale_cov, "wb") as cf:
+                    cf.write(b"STALE_CHAPTER_1_COVER")
+                return ap
+
+            cov_calls = []
+
+            def fake_cov(**kw):
+                cov_calls.append(kw)
+                with open(kw["output_jpg_path"], "wb") as f:
+                    f.write(b"RIFF\x00\x00\x00\x00FRESH_3263")
+                return True
+
+            with patch.object(gau, "load_config", return_value={"format": "opus", "cover_format": "webp"}), \
+                 patch.object(gau, "_find_existing_chapter_audio", return_value=None), \
+                 patch.object(gau, "_synthesize_chapter", side_effect=fake_synth), \
+                 patch.object(gau, "generate_cover_image", side_effect=fake_cov), \
+                 patch.object(gau, "get_audio_duration", return_value=42.0), \
+                 patch.object(gau, "prepare_audio_metadata_and_companions", return_value={"srt": None, "lrc": None}), \
+                 patch.object(gau, "notify_job_start", return_value=None), \
+                 patch.object(gau, "notify_progress", return_value=None), \
+                 patch.object(gau, "_resolve_novel_author", return_value="Guiltythree"), \
+                 patch.object(gau, "dispatch_upload", return_value=True):
+                ok = gau.process_single_chapter(ch_file, threads=1, speed=1.0, upload_target="hf")
+
+            self.assertTrue(ok)
+            self.assertEqual(len(cov_calls), 1)
+            self.assertEqual(cov_calls[0]["chapter_number"], "3263")
+            self.assertEqual(cov_calls[0]["series_title"], "Shadow Slave")
+            with open(stale_cov, "rb") as cf:
+                self.assertIn(b"FRESH_3263", cf.read())
+
 
 if __name__ == "__main__":
     unittest.main()

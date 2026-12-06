@@ -403,6 +403,81 @@ def chunk_text(paragraphs, paragraphs_display=None, max_words=100):
     return chunks_spoken, chunks_display
 
 
+def resolve_chapter_metadata(
+    xml_metadata: dict | None,
+    file_title: str = "",
+    input_path: str | None = None,
+    series_env: str | None = None,
+) -> dict:
+    """Resolves series, title, writer, and chapter number with env/filename fallbacks when ComicInfo.xml is absent."""
+    xml_meta = xml_metadata or {}
+    input_stem = os.path.splitext(os.path.basename(str(input_path or "")))[0].strip()
+
+    series = (xml_meta.get("series") or "").strip()
+    if not series or series.lower() == "audiobook":
+        env_series = (series_env if series_env is not None else os.environ.get("SERIES_TITLE", "")).strip()
+        if env_series and env_series.lower() != "audiobook":
+            series = env_series
+        else:
+            inferred = ""
+            for cand in (input_stem, str(file_title or "").strip()):
+                if not cand:
+                    continue
+                m_series = re.match(
+                    r"^(.+?)\s+-\s+(?:Vol(?:ume)?s?\.?\s*\d+\s*-\s*)?(?:Chapters?|Episodes?|Ch\.?|Ep\.?)\s*(?:[-–—:]\s*)?\d+\b",
+                    cand,
+                    re.IGNORECASE,
+                )
+                if m_series:
+                    pot = m_series.group(1).strip()
+                    if pot and not re.match(r"^(?:Chapters?|Episodes?|Ch\.?|Ep\.?|Audiobook)\b", pot, re.IGNORECASE):
+                        inferred = pot
+                        break
+            series = inferred or "Audiobook"
+
+    raw_title = (xml_meta.get("title") or file_title or input_stem or "Unknown Title").strip()
+    title = raw_title
+    if series and series.lower() != "audiobook":
+        stripped = re.sub(rf"^{re.escape(series)}\s*(?:[-–—:|]+\s*)", "", title, flags=re.IGNORECASE).strip()
+        if stripped:
+            title = stripped
+
+    number = str(xml_meta.get("number") or "").strip()
+    if not number:
+        for cand in (raw_title, title, input_stem):
+            if not cand:
+                continue
+            m_kw = re.search(
+                r"\b(?:Chapters?|Episodes?|Ch\.?|Ep\.?)\s*(?:[-–—:]\s*)?0*(\d+(?:\.\d+)?)\b",
+                cand,
+                re.IGNORECASE,
+            )
+            if m_kw:
+                number = m_kw.group(1)
+                break
+    if not number:
+        for cand in (title, input_stem):
+            if not cand:
+                continue
+            c_no_series = cand
+            if series and series.lower() != "audiobook":
+                c_no_series = re.sub(rf"^{re.escape(series)}\s*[-–—:|]+\s*", "", c_no_series, flags=re.IGNORECASE).strip()
+            m_lead = re.match(r"^0*(\d{1,6})(?=\s*(?:[-_.:\s]|$))", c_no_series)
+            if m_lead:
+                number = m_lead.group(1)
+                break
+    if not number:
+        number = "1"
+
+    writer = (xml_meta.get("writer") or "").strip() or "Unknown Writer"
+    return {
+        "title": title,
+        "series": series,
+        "writer": writer,
+        "number": number,
+    }
+
+
 def parse_comic_info(xml_path):
     """Parses ComicInfo.xml metadata for tagging the final audio file."""
     metadata = {
@@ -764,10 +839,11 @@ def main():
     else:
         paragraphs_spoken = list(paragraphs)
 
-    meta_title = xml_metadata.get('title') or file_title or "Unknown Title"
-    meta_series = xml_metadata.get('series') or "Audiobook"
-    meta_writer = xml_metadata.get('writer') or "Unknown Writer"
-    meta_number = xml_metadata.get('number') or "1"
+    resolved_meta = resolve_chapter_metadata(xml_metadata, file_title=file_title, input_path=extracted_file or args.input)
+    meta_title = resolved_meta["title"]
+    meta_series = resolved_meta["series"]
+    meta_writer = resolved_meta["writer"]
+    meta_number = resolved_meta["number"]
 
     if meta_writer == "Unknown Writer" and meta_series and meta_series != "Audiobook":
         try:
