@@ -2,9 +2,9 @@
   "active_novel": "Shadow Slave",
   "schedule_matrix": [
     {
-      "novel": "Tensura",
-      "runners": 0,
-      "chapters_per_video": 0
+      "novel": "Omniscient Reader's Viewpoint",
+      "runners": 2,
+      "chapters_per_video": 50
     },
     {
       "novel": "Reverend Insanity",
@@ -54,11 +54,11 @@
       "chapters_per_video": 30,
       "daily_count": 30
     },
-    "Tensura": {
-      "next_start_episode": 137,
-      "chapters_per_video": 8,
-      "daily_count": 8,
-      "include_part_label": true
+    "Omniscient Reader's Viewpoint": {
+      "next_start_episode": 1,
+      "chapters_per_video": 50,
+      "daily_count": 100,
+      "include_part_label": false
     },
     "Shadow Slave (Patreon)": {
       "next_start_episode": 3233,
