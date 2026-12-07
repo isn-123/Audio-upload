@@ -121,9 +121,15 @@ jobs:
           if [ "${{ github.event.inputs.trigger_sync }}" = "false" ]; then
             SYNC_FLAG="--no-sync"
           fi
+          CHAPTER_BY_CHAPTER=$(python3 -c "import json; print('true' if json.load(open('config.json')).get('chapter_by_chapter', True) else 'false')" 2>/dev/null || echo "true")
           CMD="python3 -u generate_and_upload.py -i ./chapters/ --upload-target \"$TARGET\" --align \"$ALIGN\" --chapters-per-zip \"$CPZ\""
           if [ -n "$NOVEL_NAME" ]; then CMD="$CMD --series-title \"$NOVEL_NAME\""; fi
-          if [ -n "$COUNT" ]; then CMD="$CMD --chapters-per-batch \"$COUNT\""; fi
+          if [ "$CHAPTER_BY_CHAPTER" = "true" ]; then
+            echo "[i] chapter_by_chapter=true: generating individual chapter audio files (up to $CPZ chapters/ZIP)."
+            CMD="$CMD --chapters-per-batch 1"
+          elif [ -n "$COUNT" ]; then
+            CMD="$CMD --chapters-per-batch \"$COUNT\""
+          fi
           if [ -n "$SYNC_FLAG" ]; then CMD="$CMD $SYNC_FLAG"; fi
           eval $CMD
 

@@ -3713,6 +3713,128 @@ class TestOrvEndToEndPipelineFixes(unittest.TestCase):
         self.assertTrue(checks[0].get("waf_blocked"))
         self.assertEqual(checks[0].get("status"), 403)
 
+    def test_audiobook_pipeline_workflow_and_range_zip_preservation(self):
+        import hf_uploader as hfu
+
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        wf_path = os.path.join(repo_root, ".github", "workflows", "audiobook_pipeline.yml")
+        with open(wf_path, "r", encoding="utf-8") as f:
+            wf_src = f.read()
+        self.assertIn('if [ "$CHAPTER_BY_CHAPTER" = "true" ]; then', wf_src)
+        self.assertIn('CMD="$CMD --chapters-per-batch 1"', wf_src)
+        self.assertIn('elif [ -n "$COUNT" ]; then', wf_src)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            compiled_opus = os.path.join(tmp, "Omniscient Reader's Viewpoint - Chapters 200-249.opus")
+            with open(compiled_opus, "wb") as f:
+                f.write(b"OggS" + b"\x00" * 128)
+            zip_out = os.path.join(tmp, "out.zip")
+            _, entries_meta = hfu.package_chapters_bundle_into_zip(
+                zip_output_path=zip_out,
+                bundles=[{"audio_path": compiled_opus, "chapter_range": "200-249", "series_title": "Omniscient Reader's Viewpoint"}],
+                series_title="Omniscient Reader's Viewpoint",
+                chapter_range="200-249",
+            )
+            self.assertEqual(entries_meta[0]["chapter"], 200)
+            self.assertEqual(entries_meta[0]["start_chapter"], 200)
+            self.assertEqual(entries_meta[0]["end_chapter"], 249)
+
+            with patch.dict(os.environ, {"HF_TOKEN": "tok-test"}, clear=False), \
+                 patch.object(hfu, "HfApi") as mock_api_cls, \
+                 patch.object(hfu, "_hf_commit_operations", return_value=None), \
+                 patch.object(hfu, "_update_remote_indexes", return_value=None):
+                mock_api_cls.return_value = MagicMock()
+                recs = hfu.upload_zip_bundles_to_hf(
+                    bundles=[{"audio_path": compiled_opus, "chapter_range": "200-249", "series_title": "Omniscient Reader's Viewpoint"}],
+                    chapters_per_zip=50,
+                    path_in_repo="Omniscient Reader's Viewpoint",
+                    series_title="Omniscient Reader's Viewpoint",
+                    upload_telegram=False,
+                )
+            self.assertEqual(len(recs), 1)
+            self.assertEqual(recs[0]["original_name"], "Omniscient Reader's Viewpoint - Chapters 200-249.zip")
+            self.assertEqual(recs[0]["chapter_range"], "200-249")
+            self.assertEqual(recs[0]["start_chapter"], 200)
+            self.assertEqual(recs[0]["end_chapter"], 249)
+            self.assertEqual(recs[0]["chapters_count"], 50)
+
+    def test_telegram_tracker_single_card_batch_and_no_getupdates_conflict(self):
+        import generate_and_upload as gau
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tracker = telegram_tracker.TelegramTracker()
+            tracker.token = "bot-tok"
+            tracker.chat_id = "12345"
+            tracker._state_file = os.path.join(tmp, "tracker_r1.json")
+            tracker._message_id = None
+
+            with patch("urllib.request.urlopen") as mock_open:
+                self.assertFalse(tracker.check_for_cancellation())
+                mock_open.assert_not_called()
+
+            api_calls = []
+
+            def _fake_api(endpoint, payload):
+                api_calls.append((endpoint, dict(payload)))
+                return {"ok": True, "result": {"message_id": 88}}
+
+            with patch.object(tracker, "_api_call", side_effect=_fake_api):
+                tracker.start_job("ORV", "200-203 (4 chapters)", runner_id=1, reuse_existing=True)
+                tracker.start_job("ORV", "Chapter 200", runner_id=1, reuse_existing=True)
+                with patch.dict(os.environ, {"TG_SUPPRESS_PROGRESS": "1"}, clear=False):
+                    tracker.start_job("ORV", "Subprocess should not send", runner_id=1)
+                    tracker.update_progress(1, "Chunk", 40, "Child", force=True)
+                tracker.complete_hf_job("ORV", "200-203", aud_size=123.4)
+
+            self.assertEqual(api_calls[0][0], "sendMessage")
+            self.assertEqual(api_calls[1][0], "editMessageText")
+            self.assertEqual(api_calls[-1][0], "editMessageText")
+            self.assertEqual(len(api_calls), 3)
+            self.assertFalse(os.path.exists(tracker._state_file))
+
+            ch_dir = os.path.join(tmp, "chapters")
+            os.makedirs(ch_dir)
+            for ch in (200, 201, 202):
+                with open(os.path.join(ch_dir, f"Omniscient Reader's Viewpoint - Chapter {ch} - Test.txt"), "w", encoding="utf-8") as f:
+                    f.write("Hello Dokja.")
+
+            def fake_synth(input_file, *a, **kw):
+                self.assertTrue(getattr(gau._THREAD_SERIES_CONTEXT, "suppress_progress", False))
+                ap = os.path.splitext(input_file)[0] + ".opus"
+                with open(ap, "wb") as f:
+                    f.write(b"OggS" + os.path.basename(input_file).encode())
+                return ap
+
+            def fake_cov(**kw):
+                with open(kw["output_jpg_path"], "wb") as f:
+                    f.write(b"RIFF\x00\x00\x00\x00WEBPVP8 ")
+                return True
+
+            job_starts = []
+            progress_updates = []
+            hf_done_calls = []
+
+            with patch.object(gau, "load_config", return_value={"chapter_by_chapter": True, "chapters_per_zip": 50, "bitrate": 64, "threads": 1, "speed": 1.0, "format": "opus", "cover_format": "webp"}), \
+                 patch.object(gau, "_synthesize_chapter", side_effect=fake_synth), \
+                 patch.object(gau, "generate_cover_image", side_effect=fake_cov), \
+                 patch.object(gau, "get_audio_duration", return_value=42.0), \
+                 patch.object(gau, "prepare_audio_metadata_and_companions", return_value={"srt": None, "lrc": None}), \
+                 patch.object(gau, "notify_job_start", side_effect=lambda *a, **kw: job_starts.append((a, kw))), \
+                 patch.object(gau, "notify_progress", side_effect=lambda *a, **kw: progress_updates.append((a, kw))), \
+                 patch.object(gau, "notify_hf_complete", side_effect=lambda **kw: hf_done_calls.append(kw)), \
+                 patch.object(gau, "_resolve_novel_author", return_value="Sing Shong"), \
+                 patch.object(gau, "upload_zip_bundles_to_hf", return_value=[{"role": "chapter_zip", "chapters": [200, 201], "size_mb": 5.0}, {"role": "chapter_zip", "chapters": [202], "size_mb": 2.5}]), \
+                 patch.object(gau, "_move_to_completed", return_value=None), \
+                 patch.object(sys, "argv", ["generate_and_upload.py", "-i", ch_dir, "--upload-target", "hf", "--chapters-per-zip", "2", "--no-sync"]):
+                gau.main()
+
+            self.assertEqual(len(job_starts), 1)
+            self.assertIn("200-202", job_starts[0][0][1])
+            self.assertEqual(len(hf_done_calls), 1)
+            self.assertEqual(hf_done_calls[0]["chapter_range"], "200-202")
+            self.assertEqual(hf_done_calls[0]["aud_size"], 7.5)
+            self.assertGreaterEqual(len(progress_updates), 4)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -123,10 +123,23 @@ def send_telegram_photo(
     if reply_markup:
         data["reply_markup"] = json.dumps(reply_markup)
 
-    photo_name = os.path.basename(image_path)
+    photo_to_send = image_path
+    tmp_jpg_photo = None
+    if image_path.lower().endswith(".webp"):
+        try:
+            from PIL import Image
+
+            tmp_jpg_photo = os.path.join(tempfile.gettempdir(), f"ns_tgphoto_{os.getpid()}.jpg")
+            with Image.open(image_path) as im:
+                im.convert("RGB").save(tmp_jpg_photo, "JPEG", quality=90)
+            photo_to_send = tmp_jpg_photo
+        except Exception:
+            photo_to_send = image_path
+
+    photo_name = os.path.basename(photo_to_send)
     photo_mime = mimetypes.guess_type(photo_name)[0] or "image/jpeg"
     try:
-        with open(image_path, "rb") as fh:
+        with open(photo_to_send, "rb") as fh:
             resp = requests.post(
                 f"https://api.telegram.org/bot{b_token}/sendPhoto",
                 data=data,
@@ -142,6 +155,12 @@ def send_telegram_photo(
         return int(getattr(resp, "status_code", 0) or 0) == 200 and ok_flag
     except Exception:
         return False
+    finally:
+        if tmp_jpg_photo and os.path.exists(tmp_jpg_photo):
+            try:
+                os.remove(tmp_jpg_photo)
+            except Exception:
+                pass
 
 
 def bundle_to_output(

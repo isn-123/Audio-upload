@@ -8,6 +8,8 @@ Uses Telegram Bot API editMessageText to provide live progress updates and
 import html
 import json
 import os
+import tempfile
+import threading
 import time
 import urllib.request
 
@@ -56,38 +58,65 @@ class TelegramTracker:
         self._novel_title = ""
         self._chapter_info = ""
         self._last_update_check = 0
+        self._lock = threading.RLock()
         self._load_state()
 
+    @staticmethod
+    def _progress_suppressed() -> bool:
+        return os.environ.get("TG_SUPPRESS_PROGRESS", "").strip().lower() in ("1", "true", "yes")
+
     def _load_state(self):
-        if os.path.exists(self._state_file):
+        with self._lock:
+            if os.path.exists(self._state_file):
+                try:
+                    with open(self._state_file, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                        self._message_id = data.get("message_id") or self._message_id
+                        self._novel_title = data.get("novel_title") or self._novel_title
+                        self._chapter_info = data.get("chapter_info") or self._chapter_info
+                        self._start_time = data.get("start_time") or self._start_time
+                        self._runner_id = data.get("runner_id") or self._runner_id
+                        self._batch_label = data.get("batch_label") or self._batch_label
+                except Exception:
+                    pass
+
+    def _save_state(self):
+        with self._lock:
             try:
-                with open(self._state_file, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                    self._message_id = data.get("message_id") or self._message_id
-                    self._novel_title = data.get("novel_title") or self._novel_title
-                    self._chapter_info = data.get("chapter_info") or self._chapter_info
-                    self._start_time = data.get("start_time") or self._start_time
-                    self._runner_id = data.get("runner_id") or self._runner_id
-                    self._batch_label = data.get("batch_label") or self._batch_label
+                state_dir = os.path.dirname(os.path.abspath(self._state_file)) or "/tmp"
+                os.makedirs(state_dir, exist_ok=True)
+                fd, tmp_path = tempfile.mkstemp(prefix=".tg_tracker_", suffix=".json", dir=state_dir)
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8") as f:
+                        json.dump(
+                            {
+                                "message_id": self._message_id,
+                                "novel_title": self._novel_title,
+                                "chapter_info": self._chapter_info,
+                                "start_time": self._start_time,
+                                "runner_id": self._runner_id,
+                                "batch_label": self._batch_label,
+                            },
+                            f,
+                        )
+                    os.replace(tmp_path, self._state_file)
+                finally:
+                    if os.path.exists(tmp_path):
+                        try:
+                            os.remove(tmp_path)
+                        except Exception:
+                            pass
             except Exception:
                 pass
 
-    def _save_state(self):
-        try:
-            with open(self._state_file, "w", encoding="utf-8") as f:
-                json.dump(
-                    {
-                        "message_id": self._message_id,
-                        "novel_title": self._novel_title,
-                        "chapter_info": self._chapter_info,
-                        "start_time": self._start_time,
-                        "runner_id": self._runner_id,
-                        "batch_label": self._batch_label,
-                    },
-                    f,
-                )
-        except Exception:
-            pass
+    def _clear_state_file(self):
+        with self._lock:
+            self._message_id = None
+            try:
+                if self._state_file and os.path.exists(self._state_file):
+                    os.remove(self._state_file)
+            except Exception:
+                pass
 
     def _get_cancel_markup(self):
         return {
@@ -121,6 +150,8 @@ class TelegramTracker:
             return False
         self._last_update_check = now
 
+        if os.getenv("TG_POLL_CANCEL", "").strip().lower() not in ("1", "true", "yes"):
+            return False
         try:
             url = f"https://api.telegram.org/bot{self.token}/getUpdates?timeout=0"
             req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
@@ -165,139 +196,167 @@ class TelegramTracker:
             return ""
         return f" ({html.escape(label)})"
 
-    def start_job(self, novel_title, chapter_info, total_steps="3", runner_id=None, batch_label=None):
-        self._novel_title = novel_title
-        self._chapter_info = chapter_info
-        if runner_id is not None:
-            self._runner_id = int(runner_id)
-            self._state_file = f"/tmp/telegram_tracker_state_r{self._runner_id}.json"
-        if batch_label is not None:
-            self._batch_label = str(batch_label)
-        self._start_time = time.time()
-        self._last_edit_time = time.time()
+    def start_job(self, novel_title, chapter_info, total_steps="3", runner_id=None, batch_label=None, reuse_existing=False):
+        if self._progress_suppressed():
+            return
+        with self._lock:
+            self._novel_title = novel_title
+            self._chapter_info = chapter_info
+            if runner_id is not None:
+                self._runner_id = int(runner_id)
+                self._state_file = f"/tmp/telegram_tracker_state_r{self._runner_id}.json"
+            if batch_label is not None:
+                self._batch_label = str(batch_label)
+            if not reuse_existing or not self._start_time:
+                self._start_time = time.time()
+            self._last_edit_time = time.time()
 
-        bar = render_bar(0)
-        batch_tag = self._format_batch_tag()
-        safe_novel = html.escape(str(novel_title or "Active Novel"))
-        safe_ch = html.escape(str(chapter_info or ""))
-        text = (
-            f"🎧 <b>Audio Pipeline</b> · <i>Runner #{self._runner_id}</i>\n"
-            f"{DIVIDER}\n"
-            f"📖 <b>Novel:</b> {safe_novel}{batch_tag}\n"
-            f"🎯 <b>Chapters:</b> {safe_ch}\n\n"
-            f"<code>{bar}</code>\n\n"
-            f"📍 <b>Stage:</b> [1/{total_steps}] TTS Synthesis & Mastering Starting...\n"
-            f"⏱️ <b>Elapsed:</b> 0s  ·  <b>ETA:</b> Estimating..."
-        )
-        res = self._api_call(
-            "sendMessage",
-            {
+            bar = render_bar(0)
+            batch_tag = self._format_batch_tag()
+            safe_novel = html.escape(str(novel_title or "Active Novel"))
+            safe_ch = html.escape(str(chapter_info or ""))
+            text = (
+                f"🎧 <b>Audio Pipeline</b> · <i>Runner #{self._runner_id}</i>\n"
+                f"{DIVIDER}\n"
+                f"📖 <b>Novel:</b> {safe_novel}{batch_tag}\n"
+                f"🎯 <b>Chapters:</b> {safe_ch}\n\n"
+                f"<code>{bar}</code>\n\n"
+                f"📍 <b>Stage:</b> [1/{total_steps}] TTS Synthesis & Mastering Starting...\n"
+                f"⏱️ <b>Elapsed:</b> 0s  ·  <b>ETA:</b> Estimating..."
+            )
+            if reuse_existing and not self._message_id:
+                self._load_state()
+            if reuse_existing and self._message_id:
+                res = self._api_call(
+                    "editMessageText",
+                    {
+                        "chat_id": self.chat_id,
+                        "message_id": self._message_id,
+                        "text": text,
+                        "parse_mode": "HTML",
+                        "reply_markup": self._get_cancel_markup(),
+                    },
+                )
+                if res and res.get("ok"):
+                    self._save_state()
+                    return
+            res = self._api_call(
+                "sendMessage",
+                {
+                    "chat_id": self.chat_id,
+                    "text": text,
+                    "parse_mode": "HTML",
+                    "reply_markup": self._get_cancel_markup(),
+                },
+            )
+            if res and res.get("ok"):
+                self._message_id = res["result"]["message_id"]
+                self._save_state()
+
+    def update_progress(self, stage_num, stage_name, percent, detail="", force=False, novel_title=None, chapter_info=None):
+        if self._progress_suppressed():
+            return
+        with self._lock:
+            if not self._message_id:
+                self._load_state()
+            if novel_title:
+                self._novel_title = novel_title
+            if chapter_info:
+                self._chapter_info = chapter_info
+
+            if self.check_for_cancellation():
+                self.abort_job("Cancelled by user via Telegram")
+                raise KeyboardInterrupt(f"Runner #{self._runner_id} cancelled by user")
+
+            now = time.time()
+            if not force and (now - self._last_edit_time < 4.0):
+                return
+
+            self._last_edit_time = now
+            bar = render_bar(percent)
+            elapsed_sec = int(now - self._start_time) if self._start_time else 0
+            elapsed_str = format_time_duration(elapsed_sec)
+
+            eta_str = "Calculating..."
+            if percent > 1 and elapsed_sec > 6:
+                total_est = elapsed_sec / (percent / 100.0)
+                rem = max(0, int(total_est - elapsed_sec))
+                if percent >= 99:
+                    eta_str = "Finalizing..."
+                else:
+                    finish_utc = time.strftime("%H:%M UTC", time.gmtime(now + rem))
+                    eta_str = f"{format_time_duration(rem)} (~{finish_utc})"
+            elif percent >= 100:
+                eta_str = "Completed"
+
+            safe_novel = html.escape(str(self._novel_title or "Active Novel"))
+            safe_ch = html.escape(str(self._chapter_info or "In Progress"))
+            batch_tag = self._format_batch_tag()
+
+            stage_icons = {
+                1: "TTS Synthesis & Mastering",
+                2: "Chapters, Subtitles & Cover",
+                3: "Upload & Finalization",
+            }
+            stage_display = html.escape(str(stage_name or stage_icons.get(stage_num, f"Stage {stage_num}")))
+            clean_detail = str(detail or "").strip()
+            if len(clean_detail) > 64:
+                clean_detail = clean_detail[:61].rstrip() + "..."
+            detail_line = f"\n📊 <b>Status:</b> {html.escape(clean_detail)}" if clean_detail else ""
+
+            text = (
+                f"🎧 <b>Audio Pipeline</b> · <i>Runner #{self._runner_id}</i>\n"
+                f"{DIVIDER}\n"
+                f"📖 <b>Novel:</b> {safe_novel}{batch_tag}\n"
+                f"🎯 <b>Chapters:</b> {safe_ch}\n\n"
+                f"<code>{bar}</code>\n\n"
+                f"📍 <b>Stage:</b> [{stage_num}/3] {stage_display}"
+                f"{detail_line}\n"
+                f"⏱️ <b>Elapsed:</b> {elapsed_str}  ·  <b>ETA:</b> {eta_str}"
+            )
+            payload = {
                 "chat_id": self.chat_id,
                 "text": text,
                 "parse_mode": "HTML",
                 "reply_markup": self._get_cancel_markup(),
-            },
-        )
-        if res and res.get("ok"):
-            self._message_id = res["result"]["message_id"]
-            self._save_state()
-
-    def update_progress(self, stage_num, stage_name, percent, detail="", force=False, novel_title=None, chapter_info=None):
-        if not self._message_id:
-            self._load_state()
-        if novel_title:
-            self._novel_title = novel_title
-        if chapter_info:
-            self._chapter_info = chapter_info
-
-        if self.check_for_cancellation():
-            self.abort_job("Cancelled by user via Telegram")
-            raise KeyboardInterrupt(f"Runner #{self._runner_id} cancelled by user")
-
-        now = time.time()
-        if not force and (now - self._last_edit_time < 4.0):
-            return
-
-        self._last_edit_time = now
-        bar = render_bar(percent)
-        elapsed_sec = int(now - self._start_time) if self._start_time else 0
-        elapsed_str = format_time_duration(elapsed_sec)
-
-        eta_str = "Calculating..."
-        if percent > 1 and elapsed_sec > 6:
-            total_est = elapsed_sec / (percent / 100.0)
-            rem = max(0, int(total_est - elapsed_sec))
-            if percent >= 99:
-                eta_str = "Finalizing..."
+            }
+            if self._message_id:
+                payload["message_id"] = self._message_id
+                self._api_call("editMessageText", payload)
             else:
-                finish_utc = time.strftime("%H:%M UTC", time.gmtime(now + rem))
-                eta_str = f"{format_time_duration(rem)} (~{finish_utc})"
-        elif percent >= 100:
-            eta_str = "Completed"
-
-        safe_novel = html.escape(str(self._novel_title or "Active Novel"))
-        safe_ch = html.escape(str(self._chapter_info or "In Progress"))
-        batch_tag = self._format_batch_tag()
-
-        stage_icons = {
-            1: "TTS Synthesis & Mastering",
-            2: "Chapters, Subtitles & Cover",
-            3: "Upload & Finalization",
-        }
-        stage_display = html.escape(str(stage_name or stage_icons.get(stage_num, f"Stage {stage_num}")))
-        clean_detail = str(detail or "").strip()
-        if len(clean_detail) > 64:
-            clean_detail = clean_detail[:61].rstrip() + "..."
-        detail_line = f"\n📊 <b>Status:</b> {html.escape(clean_detail)}" if clean_detail else ""
-
-        text = (
-            f"🎧 <b>Audio Pipeline</b> · <i>Runner #{self._runner_id}</i>\n"
-            f"{DIVIDER}\n"
-            f"📖 <b>Novel:</b> {safe_novel}{batch_tag}\n"
-            f"🎯 <b>Chapters:</b> {safe_ch}\n\n"
-            f"<code>{bar}</code>\n\n"
-            f"📍 <b>Stage:</b> [{stage_num}/3] {stage_display}"
-            f"{detail_line}\n"
-            f"⏱️ <b>Elapsed:</b> {elapsed_str}  ·  <b>ETA:</b> {eta_str}"
-        )
-        payload = {
-            "chat_id": self.chat_id,
-            "text": text,
-            "parse_mode": "HTML",
-            "reply_markup": self._get_cancel_markup(),
-        }
-        if self._message_id:
-            payload["message_id"] = self._message_id
-            self._api_call("editMessageText", payload)
-        else:
-            res = self._api_call("sendMessage", payload)
-            if res and res.get("ok"):
-                self._message_id = res["result"]["message_id"]
+                res = self._api_call("sendMessage", payload)
+                if res and res.get("ok"):
+                    self._message_id = res["result"]["message_id"]
+                    self._save_state()
 
     def abort_job(self, reason="Cancelled"):
-        safe_novel = html.escape(str(self._novel_title or "Active Novel"))
-        safe_ch = html.escape(str(self._chapter_info or ""))
-        safe_reason = html.escape(str(reason or "Cancelled"))
-        text = (
-            f"🛑 <b>Pipeline Cancelled</b> · <i>Runner #{self._runner_id}</i>\n"
-            f"{DIVIDER}\n"
-            f"📖 <b>Novel:</b> {safe_novel}\n"
-            f"🎯 <b>Chapters:</b> {safe_ch}\n"
-            f"⚠️ <b>Status:</b> {safe_reason}"
-        )
-        if self._message_id:
-            self._api_call(
-                "editMessageText",
-                {
-                    "chat_id": self.chat_id,
-                    "message_id": self._message_id,
-                    "text": text,
-                    "parse_mode": "HTML",
-                    "reply_markup": {"inline_keyboard": []},
-                },
+        with self._lock:
+            if not self._message_id:
+                self._load_state()
+            safe_novel = html.escape(str(self._novel_title or "Active Novel"))
+            safe_ch = html.escape(str(self._chapter_info or ""))
+            safe_reason = html.escape(str(reason or "Cancelled"))
+            text = (
+                f"🛑 <b>Pipeline Cancelled</b> · <i>Runner #{self._runner_id}</i>\n"
+                f"{DIVIDER}\n"
+                f"📖 <b>Novel:</b> {safe_novel}\n"
+                f"🎯 <b>Chapters:</b> {safe_ch}\n"
+                f"⚠️ <b>Status:</b> {safe_reason}"
             )
-        else:
-            self._api_call("sendMessage", {"chat_id": self.chat_id, "text": text, "parse_mode": "HTML"})
+            if self._message_id:
+                self._api_call(
+                    "editMessageText",
+                    {
+                        "chat_id": self.chat_id,
+                        "message_id": self._message_id,
+                        "text": text,
+                        "parse_mode": "HTML",
+                        "reply_markup": {"inline_keyboard": []},
+                    },
+                )
+            else:
+                self._api_call("sendMessage", {"chat_id": self.chat_id, "text": text, "parse_mode": "HTML"})
+            self._clear_state_file()
 
     def complete_hf_job(
         self,
@@ -334,18 +393,22 @@ class TelegramTracker:
             f"<code>{bar}</code>\n"
             f"⏱️ <b>Elapsed:</b> {total_time_str}"
         )
-        payload = {
-            "chat_id": self.chat_id,
-            "text": text,
-            "parse_mode": "HTML",
-            "disable_web_page_preview": True,
-            "reply_markup": {"inline_keyboard": []},
-        }
-        if self._message_id:
-            payload["message_id"] = self._message_id
-            self._api_call("editMessageText", payload)
-        else:
-            self._api_call("sendMessage", payload)
+        with self._lock:
+            if not self._message_id:
+                self._load_state()
+            payload = {
+                "chat_id": self.chat_id,
+                "text": text,
+                "parse_mode": "HTML",
+                "disable_web_page_preview": True,
+                "reply_markup": {"inline_keyboard": []},
+            }
+            if self._message_id:
+                payload["message_id"] = self._message_id
+                self._api_call("editMessageText", payload)
+            else:
+                self._api_call("sendMessage", payload)
+            self._clear_state_file()
 
     def complete_telegram_job(self, series_title, chapter_range, details="Delivered directly to Telegram"):
         bar = render_bar(100)
@@ -365,23 +428,33 @@ class TelegramTracker:
             f"<code>{bar}</code>\n"
             f"⏱️ <b>Elapsed:</b> {total_time_str}"
         )
-        if self._message_id:
-            self._api_call(
-                "editMessageText",
-                {
-                    "chat_id": self.chat_id,
-                    "message_id": self._message_id,
-                    "text": text,
-                    "parse_mode": "HTML",
-                    "reply_markup": {"inline_keyboard": []},
-                },
-            )
-        else:
-            self._api_call("sendMessage", {"chat_id": self.chat_id, "text": text, "parse_mode": "HTML"})
+        with self._lock:
+            if not self._message_id:
+                self._load_state()
+            if self._message_id:
+                self._api_call(
+                    "editMessageText",
+                    {
+                        "chat_id": self.chat_id,
+                        "message_id": self._message_id,
+                        "text": text,
+                        "parse_mode": "HTML",
+                        "reply_markup": {"inline_keyboard": []},
+                    },
+                )
+            else:
+                self._api_call("sendMessage", {"chat_id": self.chat_id, "text": text, "parse_mode": "HTML"})
+            self._clear_state_file()
 
 
-def notify_job_start(novel, chapters, runner_id=None, batch_label=None):
-    TelegramTracker.get_instance().start_job(novel, chapters, runner_id=runner_id, batch_label=batch_label)
+def notify_job_start(novel, chapters, runner_id=None, batch_label=None, reuse_existing: bool = False):
+    TelegramTracker.get_instance().start_job(
+        novel,
+        chapters,
+        runner_id=runner_id,
+        batch_label=batch_label,
+        reuse_existing=reuse_existing,
+    )
 
 
 def notify_progress(stage_num, stage_name, percent, detail="", force=False, novel=None, chapters=None):

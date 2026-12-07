@@ -508,9 +508,10 @@ def package_chapters_bundle_into_zip(
     with zipfile.ZipFile(zip_output_path, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as zf:
         for b in bundles:
             b_range = str(b.get("chapter_range") or "")
-            s_ch, _ = _parse_chapter_bounds(b_range)
+            s_ch, e_ch = _parse_chapter_bounds(b_range)
             extra_meta = b.get("extra_meta") if isinstance(b.get("extra_meta"), dict) else {}
             ch_num = s_ch
+            ch_end = e_ch if (s_ch is not None and e_ch is not None and int(e_ch) > int(s_ch)) else None
             for role, key in (
                 ("chapter_audio", "audio_path"),
                 ("cover", "cover_path"),
@@ -550,6 +551,9 @@ def package_chapters_bundle_into_zip(
                 }
                 if ch_num is not None:
                     entry_rec["chapter"] = int(ch_num)
+                    if ch_end is not None:
+                        entry_rec["start_chapter"] = int(ch_num)
+                        entry_rec["end_chapter"] = int(ch_end)
                 if role == "chapter_audio":
                     if extra_meta.get("duration_sec") is not None:
                         entry_rec["duration_sec"] = extra_meta["duration_sec"]
@@ -567,7 +571,13 @@ def package_chapters_bundle_into_zip(
             em["length"] = zinfo.file_size
             entries_meta.append(em)
 
-    ch_list = sorted({em["chapter"] for em in entries_meta if em.get("chapter") is not None})
+    ch_set = set()
+    for em in entries_meta:
+        if em.get("start_chapter") is not None and em.get("end_chapter") is not None:
+            ch_set.update(range(int(em["start_chapter"]), int(em["end_chapter"]) + 1))
+        elif em.get("chapter") is not None:
+            ch_set.add(int(em["chapter"]))
+    ch_list = sorted(ch_set)
     start_ch = ch_list[0] if ch_list else _parse_chapter_bounds(chapter_range)[0]
     end_ch = ch_list[-1] if ch_list else _parse_chapter_bounds(chapter_range)[1]
     manifest_meta = {
@@ -916,11 +926,17 @@ def upload_zip_bundles_to_hf(
                 series_title=eff_series,
                 chapter_range=ch_range,
             )
-            packed_chapters = sorted({
-                int(em["chapter"])
-                for em in (entries_meta or [])
-                if isinstance(em, dict) and em.get("role") == "chapter_audio" and em.get("chapter") is not None
-            })
+            packed_set = set()
+            for em in (entries_meta or []):
+                if not isinstance(em, dict) or em.get("role") != "chapter_audio":
+                    continue
+                em_s = em.get("start_chapter")
+                em_e = em.get("end_chapter")
+                if em_s is not None and em_e is not None and int(em_e) >= int(em_s):
+                    packed_set.update(range(int(em_s), int(em_e) + 1))
+                elif em.get("chapter") is not None:
+                    packed_set.add(int(em["chapter"]))
+            packed_chapters = sorted(packed_set)
             actual_ch_nums = packed_chapters or ch_nums
             if packed_chapters and ch_nums and set(packed_chapters) != set(ch_nums):
                 missing_packed = sorted(set(ch_nums) - set(packed_chapters))

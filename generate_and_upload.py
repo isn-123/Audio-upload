@@ -381,6 +381,7 @@ def dispatch_upload(
     batch_label: str = "",
     author: str = "",
     extra_meta: dict = None,
+    manage_tracker: bool = True,
 ) -> bool:
     """Dispatches generated audio bundle to Hugging Face, Telegram, or local ./output/."""
     upload_target = (upload_target or "hf").lower().strip()
@@ -479,21 +480,22 @@ def dispatch_upload(
                     cov_dl=cov_dl,
                 )
 
-                notify_hf_complete(
-                    series_title=series_title,
-                    chapter_range=chapter_range,
-                    aud_dl=aud_dl if not zip_rec else "",
-                    vid_dl=aud_dl if zip_rec else "",
-                    aud_hf=aud_hf,
-                    aud_size=aud_size,
-                    vid_size=aud_size if zip_rec else 0,
-                    cov_dl=cov_dl,
-                    cov_size=cov_size,
-                    srt_dl=srt_dl,
-                    lrc_dl=lrc_dl,
-                    sub_dl=sub_dl,
-                    sub_size=sub_size,
-                )
+                if manage_tracker:
+                    notify_hf_complete(
+                        series_title=series_title,
+                        chapter_range=chapter_range,
+                        aud_dl=aud_dl if not zip_rec else "",
+                        vid_dl=aud_dl if zip_rec else "",
+                        aud_hf=aud_hf,
+                        aud_size=aud_size,
+                        vid_size=aud_size if zip_rec else 0,
+                        cov_dl=cov_dl,
+                        cov_size=cov_size,
+                        srt_dl=srt_dl,
+                        lrc_dl=lrc_dl,
+                        sub_dl=sub_dl,
+                        sub_size=sub_size,
+                    )
 
                 if cover_path and os.path.exists(cover_path):
                     send_telegram_photo(cover_path, caption=card_caption, reply_markup=markup or None)
@@ -528,7 +530,7 @@ def dispatch_upload(
             author=resolved_author,
             duration_str=duration_str,
         )
-        if delivered:
+        if delivered and manage_tracker:
             notify_telegram_complete(
                 series_title=series_title,
                 chapter_range=chapter_range,
@@ -557,7 +559,7 @@ def dispatch_upload(
             author=resolved_author,
             duration_str=duration_str,
         )
-        if delivered:
+        if delivered and manage_tracker:
             notify_telegram_complete(series_title=series_title, chapter_range=chapter_range)
         return delivered
 
@@ -615,6 +617,7 @@ def _synthesize_chapter(
     extra_flags: list = None,
     output_path: str = None,
     series_title: str = "",
+    suppress_progress: bool = False,
 ):
     """Runs audiobook_generator.py on a single chapter file with isolated `-o` output and env."""
     eff_series = (series_title or getattr(_THREAD_SERIES_CONTEXT, "series_title", "") or "").strip()
@@ -646,10 +649,14 @@ def _synthesize_chapter(
     if extra_flags:
         cmd.extend(extra_flags)
 
+    supp_ctx = bool(suppress_progress or getattr(_THREAD_SERIES_CONTEXT, "suppress_progress", False))
     child_env = None
-    if eff_series:
+    if eff_series or supp_ctx:
         child_env = os.environ.copy()
-        child_env["SERIES_TITLE"] = eff_series
+        if eff_series:
+            child_env["SERIES_TITLE"] = eff_series
+        if supp_ctx:
+            child_env["TG_SUPPRESS_PROGRESS"] = "1"
 
     ret = run_command_live(cmd, env=child_env)
     if ret != 0:
@@ -695,6 +702,7 @@ def process_single_chapter(
     package_zip: bool = False,
     gen_flags: list = None,
     defer_upload: bool = False,
+    manage_tracker: bool = True,
 ):
     """Synthesizes, masters, tags, and uploads a single chapter audio bundle."""
     upload_target = (upload_target or "hf").lower().strip()
@@ -707,7 +715,8 @@ def process_single_chapter(
     print(f"🎧 PROCESSING SINGLE CHAPTER AUDIO: {os.path.basename(input_file)} -> {upload_target.upper()}", flush=True)
     print(f"============================================================", flush=True)
 
-    notify_job_start(series_title, f"Chapter {ch_num}", runner_id=runner_id, batch_label=batch_label)
+    if manage_tracker:
+        notify_job_start(series_title, f"Chapter {ch_num}", runner_id=runner_id, batch_label=batch_label, reuse_existing=True)
 
     audio_path = None if force_tts else _find_existing_chapter_audio(ch_num, series_title=series_title)
     reused_audio = bool(audio_path)
@@ -715,7 +724,9 @@ def process_single_chapter(
         print(f"[✓] Reusing existing chapter audio: {audio_path}", flush=True)
     else:
         prev_thread_series = getattr(_THREAD_SERIES_CONTEXT, "series_title", "")
+        prev_thread_supp = getattr(_THREAD_SERIES_CONTEXT, "suppress_progress", False)
         _THREAD_SERIES_CONTEXT.series_title = series_title
+        _THREAD_SERIES_CONTEXT.suppress_progress = not manage_tracker
         try:
             audio_path = _synthesize_chapter(
                 input_file,
@@ -726,6 +737,7 @@ def process_single_chapter(
             )
         finally:
             _THREAD_SERIES_CONTEXT.series_title = prev_thread_series
+            _THREAD_SERIES_CONTEXT.suppress_progress = prev_thread_supp
         if not audio_path:
             print(f"[✗] Audiobook synthesis failed for {input_file}", flush=True)
             return False
@@ -763,7 +775,8 @@ def process_single_chapter(
         with open(timeline_path, "w", encoding="utf-8") as tf:
             json.dump(chapters_timeline, tf, indent=2, ensure_ascii=False)
 
-        notify_progress(2, "Embedding Chapters & Subtitles", 65, f"Chapter {ch_num} ({format_timestamp(dur)})", force=True)
+        if manage_tracker:
+            notify_progress(2, "Embedding Chapters & Subtitles", 65, f"Chapter {ch_num} ({format_timestamp(dur)})", force=True)
         prep = prepare_audio_metadata_and_companions(
             audio_path=os.path.abspath(audio_path),
             cover_path=os.path.abspath(cover_path) if cover_path else None,
@@ -795,8 +808,9 @@ def process_single_chapter(
                 "_input_file": input_file,
             }
 
-        notify_progress(3, f"Uploading to {upload_target.upper()}", 85, f"Chapter {ch_num} -> {upload_target.upper()}", force=True)
-        ok = dispatch_upload(
+        if manage_tracker:
+            notify_progress(3, f"Uploading to {upload_target.upper()}", 85, f"Chapter {ch_num} -> {upload_target.upper()}", force=True)
+        dispatch_kwargs = dict(
             audio_path=os.path.abspath(audio_path),
             title=f"{series_title} - {ch_title} | Audiobook",
             cover_path=os.path.abspath(cover_path) if cover_path else None,
@@ -815,6 +829,9 @@ def process_single_chapter(
             author="" if resolved_author == "Author" else resolved_author,
             extra_meta=single_extra_meta,
         )
+        if not manage_tracker:
+            dispatch_kwargs["manage_tracker"] = False
+        ok = dispatch_upload(**dispatch_kwargs)
 
         if ok and os.path.dirname(os.path.abspath(input_file)).endswith("chapters"):
             _move_to_completed([input_file])
@@ -868,7 +885,12 @@ def process_multi_chapter_compilation(
         if audio_path:
             print(f"[✓] Reusing existing audio for Chapter {ch_num}: {audio_path}", flush=True)
         else:
-            audio_path = _synthesize_chapter(chapter_file, threads, speed, target_format, extra_flags=gen_flags)
+            prev_comp_supp = getattr(_THREAD_SERIES_CONTEXT, "suppress_progress", False)
+            _THREAD_SERIES_CONTEXT.suppress_progress = True
+            try:
+                audio_path = _synthesize_chapter(chapter_file, threads, speed, target_format, extra_flags=gen_flags)
+            finally:
+                _THREAD_SERIES_CONTEXT.suppress_progress = prev_comp_supp
             if not audio_path:
                 print(f"[✗] Failed generating chapter audio for {chapter_file}", flush=True)
                 return False
@@ -1125,6 +1147,22 @@ def _finalize_deferred_bundles(
                 if b.get("_input_file") and os.path.dirname(os.path.abspath(b["_input_file"])).endswith("chapters")
             ]
             _move_to_completed(to_complete)
+            all_nums = sorted({
+                int(ch)
+                for r in recs
+                for ch in (r.get("chapters") or [])
+                if ch is not None
+            })
+            rng_label = (
+                f"{all_nums[0]}-{all_nums[-1]}"
+                if len(all_nums) > 1
+                else (str(all_nums[0]) if all_nums else f"{len(deferred_bundles)} chapters")
+            )
+            total_mb = round(sum(float(r.get("size_mb") or 0) for r in recs), 2)
+            try:
+                notify_hf_complete(series_title=series_title, chapter_range=rng_label, aud_size=total_mb)
+            except Exception:
+                pass
         return ok
 
     if upload_target in ("telegram", "tg"):
@@ -1165,6 +1203,25 @@ def _finalize_deferred_bundles(
                 _move_to_completed(to_complete)
             else:
                 all_ok = False
+        if all_ok:
+            all_nums = [
+                int(b["chapter_range"])
+                for b in deferred_bundles
+                if str(b.get("chapter_range", "")).isdigit()
+            ]
+            rng_label = (
+                f"{min(all_nums)}-{max(all_nums)}"
+                if len(all_nums) > 1
+                else (str(all_nums[0]) if all_nums else f"{len(deferred_bundles)} chapters")
+            )
+            try:
+                notify_telegram_complete(
+                    series_title=series_title,
+                    chapter_range=rng_label,
+                    details=f"Delivered {len(deferred_bundles)} chapters in ZIP pack(s)",
+                )
+            except Exception:
+                pass
         return all_ok
 
     return False
@@ -1290,6 +1347,21 @@ def main():
         if chapters_per_batch == 1 and len(batches) > 1 and all(len(b) == 1 for b in batches):
             chapter_workers = min(len(batches), max(1, min(4, threads // 2 or 1)))
             print(f"[⚡] Processing {len(batches)} independent chapter(s) across {chapter_workers} parallel worker(s)...", flush=True)
+            batch_files = [b[0] for b in batches]
+            run_series = extract_series_title_from_chapters(batch_files)
+            run_nums = sorted(extract_chapter_info_from_filename(f)[0] for f in batch_files)
+            run_range = (
+                f"{run_nums[0]}-{run_nums[-1]}"
+                if run_nums and run_nums[0] != run_nums[-1]
+                else (str(run_nums[0]) if run_nums else f"{len(batches)} chapters")
+            )
+            notify_job_start(
+                run_series,
+                f"{run_range} ({len(batches)} chapters)",
+                runner_id=runner_id,
+                batch_label=batch_label,
+                reuse_existing=True,
+            )
 
             def _run_one(item):
                 b_idx, ch_file = item
@@ -1298,33 +1370,66 @@ def main():
                     speed=speed,
                     upload_target=upload_target,
                     runner_id=runner_id,
-                    batch_label=batch_label or f"{b_idx}/{len(batches)}",
+                    batch_label=batch_label,
                     force_tts=args.force_tts,
                     package_zip=args.package_zip,
                     gen_flags=gen_flags,
+                    manage_tracker=False,
                 )
                 if use_zip_batch:
                     kwargs["defer_upload"] = True
                 return process_single_chapter(ch_file, **kwargs)
 
             deferred_bundles = []
+            done_count = 0
+            success_count = 0
+            max_synth_pct = 75 if use_zip_batch else 95
             with concurrent.futures.ThreadPoolExecutor(max_workers=chapter_workers) as ch_pool:
                 fut_map = {
                     ch_pool.submit(_run_one, (b_idx, b[0])): b[0]
                     for b_idx, b in enumerate(batches, start=1)
                 }
                 for fut in concurrent.futures.as_completed(fut_map):
+                    done_count += 1
+                    ch_file = fut_map[fut]
+                    ch_done_num, _ = extract_chapter_info_from_filename(ch_file)
                     res = fut.result()
                     if isinstance(res, dict):
                         deferred_bundles.append(res)
+                        success_count += 1
                     elif res:
-                        uploaded_series_titles.append(extract_series_title_from_chapters([fut_map[fut]]))
+                        uploaded_series_titles.append(extract_series_title_from_chapters([ch_file]))
+                        success_count += 1
                     else:
                         print("[!] One chapter job reported failure.", flush=True)
+                    pct = max(1, int((done_count / len(batches)) * max_synth_pct))
+                    notify_progress(
+                        1,
+                        "TTS Synthesis & Mastering",
+                        pct,
+                        f"Chapters {done_count}/{len(batches)} ready (Ch {ch_done_num})",
+                        force=(done_count == len(batches)),
+                    )
             if use_zip_batch and deferred_bundles:
+                notify_progress(
+                    3,
+                    f"Packaging & Uploading ZIPs ({upload_target.upper()})",
+                    85,
+                    f"{len(deferred_bundles)} chapters -> {eff_cpz}/ZIP",
+                    force=True,
+                )
                 if _finalize_deferred_bundles(deferred_bundles, eff_cpz, upload_target, upload_tg):
                     uploaded_series_titles.extend(
                         b.get("series_title") or "" for b in deferred_bundles if b.get("series_title")
+                    )
+            elif not use_zip_batch and success_count > 0:
+                if upload_target in ("hf", "huggingface"):
+                    notify_hf_complete(series_title=run_series, chapter_range=run_range)
+                elif upload_target in ("telegram", "tg"):
+                    notify_telegram_complete(
+                        series_title=run_series,
+                        chapter_range=run_range,
+                        details=f"Delivered {success_count}/{len(batches)} chapters to Telegram",
                     )
         else:
             deferred_single_bundles = []
