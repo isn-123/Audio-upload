@@ -502,6 +502,7 @@ def package_chapters_bundle_into_zip(
     """
     os.makedirs(os.path.dirname(os.path.abspath(zip_output_path)) or ".", exist_ok=True)
     added_arcs = set()
+    added_arc_sources = {}
     pending_meta = []
 
     with zipfile.ZipFile(zip_output_path, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as zf:
@@ -521,10 +522,26 @@ def package_chapters_bundle_into_zip(
                 fpath = b.get(key)
                 if not fpath or not os.path.exists(fpath):
                     continue
+                abs_fpath = os.path.abspath(fpath)
                 arc = os.path.basename(fpath)
                 if arc in added_arcs:
-                    continue
+                    prev_abs, prev_ch, _ = added_arc_sources.get(arc, ("", None, ""))
+                    if role == "chapter_audio" and ch_num is not None and prev_ch is not None and int(ch_num) != int(prev_ch):
+                        if abs_fpath == prev_abs:
+                            raise ValueError(
+                                f"Audio file collision in ZIP bundle for Chapters {prev_ch} and {ch_num}: {fpath}"
+                            )
+                        stem, ext = os.path.splitext(arc)
+                        cand = f"Chapter {int(ch_num)} - {stem}{ext}"
+                        idx = 2
+                        while cand in added_arcs:
+                            cand = f"Chapter {int(ch_num)} ({idx}) - {stem}{ext}"
+                            idx += 1
+                        arc = cand
+                    else:
+                        continue
                 added_arcs.add(arc)
+                added_arc_sources[arc] = (abs_fpath, ch_num, role)
                 zf.write(fpath, arcname=arc)
                 entry_rec = {
                     "original_name": arc,
@@ -899,6 +916,35 @@ def upload_zip_bundles_to_hf(
                 series_title=eff_series,
                 chapter_range=ch_range,
             )
+            packed_chapters = sorted({
+                int(em["chapter"])
+                for em in (entries_meta or [])
+                if isinstance(em, dict) and em.get("role") == "chapter_audio" and em.get("chapter") is not None
+            })
+            actual_ch_nums = packed_chapters or ch_nums
+            if packed_chapters and ch_nums and set(packed_chapters) != set(ch_nums):
+                missing_packed = sorted(set(ch_nums) - set(packed_chapters))
+                print(
+                    f"[!] Warning: ZIP archive '{zip_filename}' packed {len(packed_chapters)}/{len(ch_nums)} chapters "
+                    f"(missing audio entries: {missing_packed})",
+                    flush=True,
+                )
+            if actual_ch_nums:
+                actual_range = (
+                    f"{actual_ch_nums[0]}-{actual_ch_nums[-1]}"
+                    if actual_ch_nums[0] != actual_ch_nums[-1]
+                    else str(actual_ch_nums[0])
+                )
+            else:
+                actual_range = ch_range
+            if actual_range != ch_range:
+                ch_range = actual_range
+                zip_filename = f"{clean_series} - Chapters {ch_range}.zip"
+                renamed_local = os.path.join(zip_dir, zip_filename)
+                if renamed_local != zip_local:
+                    os.replace(zip_local, renamed_local)
+                    zip_local = renamed_local
+
             zip_fid, zip_disg = generate_disguised_name(zip_local)
             remote_path = f"{folder}/{zip_disg}" if folder else zip_disg
             zip_mb = round(os.path.getsize(zip_local) / (1024 * 1024), 2)
@@ -910,11 +956,11 @@ def upload_zip_bundles_to_hf(
                     repo_id,
                     repo_type,
                     [op],
-                    f"Upload {eff_series} Chapters {ch_range} ZIP ({len(chunk)} chapters, {zip_mb:.2f} MB)",
+                    f"Upload {eff_series} Chapters {ch_range} ZIP ({len(actual_ch_nums) or len(chunk)} chapters, {zip_mb:.2f} MB)",
                 )
             else:
                 _hf_call_with_backoff(api.upload_file, path_or_fileobj=zip_local, path_in_repo=remote_path, repo_id=repo_id, repo_type=repo_type, label=f"HF ZIP {ch_range}")
-            print(f"[✓] [HF] Uploaded '{zip_filename}' ({len(chunk)} chs, {zip_mb:.2f} MB -> {remote_path} in {time.time() - st_z:.1f}s)", flush=True)
+            print(f"[✓] [HF] Uploaded '{zip_filename}' ({len(actual_ch_nums) or len(chunk)} chs, {zip_mb:.2f} MB -> {remote_path} in {time.time() - st_z:.1f}s)", flush=True)
 
             dl_url = f"{worker_url}/?repo={repo_id}&file={remote_path}&name={urllib.parse.quote(zip_filename)}"
             zip_record = {
@@ -926,10 +972,10 @@ def upload_zip_bundles_to_hf(
                 "size_mb": zip_mb,
                 "series": eff_series,
                 "chapter_range": ch_range,
-                "start_chapter": ch_nums[0] if ch_nums else None,
-                "end_chapter": ch_nums[-1] if ch_nums else None,
-                "chapters_count": len(ch_nums) if ch_nums else len(chunk),
-                "chapters": ch_nums,
+                "start_chapter": actual_ch_nums[0] if actual_ch_nums else None,
+                "end_chapter": actual_ch_nums[-1] if actual_ch_nums else None,
+                "chapters_count": len(actual_ch_nums) if actual_ch_nums else len(chunk),
+                "chapters": actual_ch_nums,
                 "archive_format": "zip_stored",
                 "entries": entries_meta,
                 "direct_url": f"https://huggingface.co/datasets/{repo_id}/resolve/main/{remote_path}",
@@ -946,7 +992,7 @@ def upload_zip_bundles_to_hf(
                         zip_path=zip_local,
                         series_title=eff_series,
                         chapter_range=ch_range,
-                        chapters_count=len(ch_nums) or len(chunk),
+                        chapters_count=len(actual_ch_nums) or len(chunk),
                         thumb_path=first_cov,
                         hf_dl_url=dl_url,
                     )
@@ -1289,6 +1335,26 @@ def upload_series_covers_to_hf(
     uploaded = {}
     new_records = []
 
+    series_meta_fields = {}
+    try:
+        from novel_info_manager import get_novel_info
+        ninfo = get_novel_info(series_title) or {}
+        if isinstance(ninfo, dict):
+            author_val = str(ninfo.get("author") or "").strip()
+            if author_val and author_val.lower() not in ("author", "unknown", "unknown writer", "audiobook release"):
+                series_meta_fields["author"] = author_val
+            genre_val = str(ninfo.get("genre") or "").strip()
+            if genre_val and genre_val.lower() not in ("genre", "unknown"):
+                series_meta_fields["genre"] = genre_val
+            status_val = str(ninfo.get("status") or "").strip()
+            if status_val and status_val.lower() not in ("status", "unknown"):
+                series_meta_fields["status"] = status_val
+            desc_val = str(ninfo.get("description") or "").strip()
+            if desc_val and len(desc_val) >= 12:
+                series_meta_fields["description"] = desc_val
+    except Exception:
+        pass
+
     for role, fpath, target_name in [
         ("series_cover", cover_path, os.path.basename(cover_path) if cover_path else "cover.webp"),
         ("series_poster", poster_path, os.path.basename(poster_path) if poster_path else "poster.webp"),
@@ -1312,6 +1378,8 @@ def upload_series_covers_to_hf(
             "download_url": f"{worker_url}/?repo={repo_id}&file={remote_path}&name={urllib.parse.quote(target_name)}",
             "uploaded_at": _utc_iso(),
         }
+        if series_meta_fields:
+            rec.update(series_meta_fields)
         uploaded[role] = rec
         new_records.append(rec)
         print(f"[✓] [HF] [{role.upper()}] '{target_name}' -> {remote_path} ({file_mb:.2f} MB)", flush=True)

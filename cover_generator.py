@@ -636,7 +636,14 @@ def generate_series_cover(
             or normalize_novel_name(series_title or "") in {"lordofthemysteries", "awimpsstrategyguidetoconquerthetower"}
         )
         if cover_path and os.path.exists(cover_path):
-            raw_img = Image.open(cover_path).convert("RGB")
+            raw_src = Image.open(cover_path)
+            if raw_src.mode in ("RGBA", "LA") or (raw_src.mode == "P" and "transparency" in raw_src.info):
+                rgba = raw_src.convert("RGBA")
+                backing = Image.new("RGB", rgba.size, palette["bg_dark"])
+                backing.paste(rgba, mask=rgba.split()[3])
+                raw_img = backing
+            else:
+                raw_img = raw_src.convert("RGB")
             img = ImageOps.fit(raw_img, (width, height), method=Image.Resampling.LANCZOS, centering=(0.5, 0.35 if has_clean_base_only else 0.45))
         else:
             img = Image.new("RGB", (width, height), palette["bg_dark"])
@@ -1157,12 +1164,47 @@ def refresh_hf_series_assets_and_thumbnails(
     }
 
 
+def _discover_cli_novels(repo_id: str, token: str | None) -> list[str]:
+    """Discovers novel titles dynamically from state.json, HF manifest.json, and defaults."""
+    seen = set()
+    ordered = []
+    def _add(name: str):
+        clean = str(name or "").strip()
+        if clean and clean.lower() not in seen:
+            seen.add(clean.lower())
+            ordered.append(clean)
+
+    if os.path.exists("state.json"):
+        try:
+            with open("state.json", "r", encoding="utf-8") as sf:
+                st = json.load(sf)
+            for k in (st.get("novels") or {}).keys():
+                _add(k)
+        except Exception:
+            pass
+
+    if token:
+        try:
+            from huggingface_hub import hf_hub_download
+            m_path = hf_hub_download(repo_id=repo_id, filename="manifest.json", repo_type="dataset", token=token)
+            with open(m_path, "r", encoding="utf-8") as mf:
+                manifest = json.load(mf)
+            for k in (manifest.get("novels") or []):
+                _add(k)
+        except Exception:
+            pass
+
+    for fallback in ("Shadow Slave", "Lord of the Mysteries", "Reverend Insanity", "The Author's POV", "The Nameless Extra I Proofread This World"):
+        _add(fallback)
+    return ordered
+
+
 if __name__ == "__main__":
     import argparse
     import json
 
     parser = argparse.ArgumentParser(description="Generate novel covers, posters, and thumbnails with custom fonts.")
-    parser.add_argument("--novels", nargs="+", default=["Shadow Slave", "Lord of the Mysteries", "Reverend Insanity", "The Author's POV", "The Nameless Extra I Proofread This World"])
+    parser.add_argument("--novels", nargs="*", default=None)
     parser.add_argument("--out-dir", default="./output_covers")
     parser.add_argument("--upload-hf", action="store_true", help="Upload generated series cover.webp & poster.webp to HF.")
     parser.add_argument("--refresh-thumbnails", action="store_true", help="Also regenerate and replace all existing chapter thumbnails on HF in 1 atomic commit per novel.")
@@ -1173,8 +1215,9 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     tok = os.getenv("HF_TOKEN") if (args.upload_hf or args.refresh_thumbnails) else None
+    novels_list = [n for n in (args.novels or []) if str(n).strip()] or _discover_cli_novels(args.repo, os.getenv("HF_TOKEN"))
     results = []
-    for n in args.novels:
+    for n in novels_list:
         if args.refresh_thumbnails:
             r = refresh_hf_series_assets_and_thumbnails(
                 n,

@@ -420,14 +420,22 @@ class TestPresentationAndTelegramPolish(unittest.TestCase):
                 with open(p, "wb") as f:
                     f.write(b"data")
 
-            cmds = []
-            def fake_subproc(cmd, *args, **kwargs):
-                cmds.append(cmd)
-                return MagicMock(returncode=0, stdout='{"ok":true}')
+            post_calls = []
+            def fake_post(url, data=None, files=None, timeout=None, **kwargs):
+                post_calls.append({
+                    "url": url,
+                    "data": dict(data or {}),
+                    "file_names": {k: v[0] for k, v in (files or {}).items()},
+                })
+                resp = MagicMock()
+                resp.status_code = 200
+                resp.text = '{"ok":true}'
+                resp.json.return_value = {"ok": True}
+                return resp
 
             with patch("telegram_uploader.bundle_to_output", return_value=[]), \
                  patch("telegram_uploader.get_credentials", return_value=("bot", "123")), \
-                 patch("telegram_uploader.subprocess.run", side_effect=fake_subproc):
+                 patch("telegram_uploader.requests.post", side_effect=fake_post):
                 ok = tu.send_audio_bundle(
                     audio_path=aud_p,
                     cover_path=cov_p,
@@ -444,14 +452,13 @@ class TestPresentationAndTelegramPolish(unittest.TestCase):
 
             self.assertTrue(ok)
             # Photo + sendAudio + single subtitles ZIP = 3 calls instead of 6 separate bubbles
-            self.assertEqual(len(cmds), 3)
-            audio_cmd_str = " ".join(cmds[1])
-            self.assertIn("sendAudio", audio_cmd_str)
-            self.assertIn("title=Chapter 1: A Fictional Story", audio_cmd_str)
-            self.assertIn("performer=The Nameless Extra", audio_cmd_str)
-            zip_cmd_str = " ".join(cmds[2])
-            self.assertIn("sendDocument", zip_cmd_str)
-            self.assertIn("_subtitles_pack.zip", zip_cmd_str)
+            self.assertEqual(len(post_calls), 3)
+            self.assertIn("/sendPhoto", post_calls[0]["url"])
+            self.assertIn("/sendAudio", post_calls[1]["url"])
+            self.assertEqual(post_calls[1]["data"].get("title"), "Chapter 1: A Fictional Story")
+            self.assertEqual(post_calls[1]["data"].get("performer"), "The Nameless Extra")
+            self.assertIn("/sendDocument", post_calls[2]["url"])
+            self.assertIn("_subtitles_pack.zip", post_calls[2]["file_names"].get("document", ""))
 
 
 class TestContinuousNarrationAndGDriveStructure(unittest.TestCase):
@@ -3451,6 +3458,243 @@ class TestShadowSlaveRentryAutoPipeline(unittest.TestCase):
                 "Shadow Slave/oldthumb00032630.dat",
             })
             self.assertTrue(add_paths.isdisjoint(del_paths))
+
+
+class TestOrvEndToEndPipelineFixes(unittest.TestCase):
+    def test_synthesize_chapter_passes_explicit_output_flag_and_exact_chapter_matching(self):
+        import concurrent.futures
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            orig_cwd = os.getcwd()
+            os.chdir(tmp)
+            try:
+                for ch_num, ep_title in [(30, "Old Encounter"), (300, "Epilogue - Zero"), (301, "Epilogue - One")]:
+                    zp = os.path.join(tmp, f"Omniscient Reader's Viewpoint - Chapter {ch_num}.zip")
+                    with zipfile.ZipFile(zp, "w") as zf:
+                        zf.writestr(
+                            "ComicInfo.xml",
+                            f"<ComicInfo><Series>Omniscient Reader's Viewpoint</Series><Title>Chapter {ch_num} - {ep_title}</Title><Number>{ch_num}</Number><Writer>Sing Shong</Writer></ComicInfo>",
+                        )
+
+                ch300_opus = os.path.join(tmp, "Omniscient Reader's Viewpoint - Chapter 300 - Epilogue - Zero.opus")
+                with open(ch300_opus, "wb") as f:
+                    f.write(b"OggS" + b"X" * 2048)
+
+                # Chapter 30 lookup must NOT match Chapter 300 substring
+                with patch.object(gau, "get_audio_duration", return_value=120.0):
+                    self.assertIsNone(gau._find_existing_chapter_audio(30, series_title="Omniscient Reader's Viewpoint"))
+                    self.assertEqual(
+                        gau._find_existing_chapter_audio(300, series_title="Omniscient Reader's Viewpoint"),
+                        os.path.basename(ch300_opus),
+                    )
+                    self.assertIsNone(gau._find_existing_chapter_audio(300, series_title="Shadow Slave"))
+
+                seen_cmds = []
+                def fake_live(cmd, env=None):
+                    seen_cmds.append((list(cmd), dict(env or {})))
+                    out_idx = cmd.index("-o") + 1
+                    out_file = cmd[out_idx]
+                    with open(out_file, "wb") as af:
+                        af.write(f"AUDIO:{out_file}".encode("utf-8"))
+                    return 0
+
+                os.environ.pop("SERIES_TITLE", None)
+                with patch.object(gau, "run_command_live", side_effect=fake_live):
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                        f1 = pool.submit(gau._synthesize_chapter, os.path.join(tmp, "Omniscient Reader's Viewpoint - Chapter 300.zip"), 4, 1.0, "opus", None, None, "Omniscient Reader's Viewpoint")
+                        f2 = pool.submit(gau._synthesize_chapter, os.path.join(tmp, "Omniscient Reader's Viewpoint - Chapter 301.zip"), 4, 1.0, "opus", None, None, "Omniscient Reader's Viewpoint")
+                        r1, r2 = f1.result(), f2.result()
+
+                self.assertIn("Chapter 300", r1)
+                self.assertIn("Chapter 301", r2)
+                self.assertNotEqual(r1, r2)
+                self.assertEqual(len(seen_cmds), 2)
+                for cmd, env in seen_cmds:
+                    self.assertIn("-o", cmd)
+                    self.assertEqual(env.get("SERIES_TITLE"), "Omniscient Reader's Viewpoint")
+                self.assertNotIn("SERIES_TITLE", os.environ)
+            finally:
+                os.chdir(orig_cwd)
+
+    def test_package_chapters_bundle_rejects_duplicate_audio_collision_and_updates_actual_chapters(self):
+        import hf_uploader as hfu
+
+        with tempfile.TemporaryDirectory() as tmp:
+            shared_audio = os.path.join(tmp, "duplicate.opus")
+            with open(shared_audio, "wb") as f:
+                f.write(b"OggS-shared")
+
+            # Identical file path for two distinct chapter numbers must fail loudly instead of dropping chapters
+            with self.assertRaises(ValueError):
+                hfu.package_chapters_bundle_into_zip(
+                    zip_output_path=os.path.join(tmp, "broken.zip"),
+                    bundles=[
+                        {"audio_path": shared_audio, "chapter_range": "300", "extra_meta": {"chapters": [300]}},
+                        {"audio_path": shared_audio, "chapter_range": "301", "extra_meta": {"chapters": [301]}},
+                    ],
+                    series_title="Omniscient Reader's Viewpoint",
+                    chapter_range="300-301",
+                )
+
+            # Distinct files with colliding basenames in separate subdirs must be disambiguated and preserved
+            d1, d2 = os.path.join(tmp, "a"), os.path.join(tmp, "b")
+            os.makedirs(d1)
+            os.makedirs(d2)
+            a1, a2 = os.path.join(d1, "output.opus"), os.path.join(d2, "output.opus")
+            with open(a1, "wb") as f:
+                f.write(b"audio-300")
+            with open(a2, "wb") as f:
+                f.write(b"audio-301")
+
+            out_zip, entries = hfu.package_chapters_bundle_into_zip(
+                zip_output_path=os.path.join(tmp, "fixed.zip"),
+                bundles=[
+                    {"audio_path": a1, "chapter_range": "300", "extra_meta": {"chapters": [300]}},
+                    {"audio_path": a2, "chapter_range": "301", "extra_meta": {"chapters": [301]}},
+                ],
+                series_title="Omniscient Reader's Viewpoint",
+                chapter_range="300-301",
+            )
+            self.assertEqual(len([e for e in entries if e["role"] == "chapter_audio"]), 2)
+            self.assertEqual(sorted(e["chapter"] for e in entries if e["role"] == "chapter_audio"), [300, 301])
+
+    def test_ensure_series_assets_uploaded_and_attaches_novel_metadata(self):
+        import cover_generator as cg
+        import hf_uploader as hfu
+        import novel_info_manager as nim
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cov_p = os.path.join(tmp, "cover.webp")
+            pos_p = os.path.join(tmp, "poster.webp")
+            with open(cov_p, "wb") as f:
+                f.write(b"RIFF\x00\x00\x00\x00WEBPVP8 cov")
+            with open(pos_p, "wb") as f:
+                f.write(b"RIFF\x00\x00\x00\x00WEBPVP8 pos")
+
+            committed_records = []
+            fake_api = MagicMock()
+            with patch.dict(os.environ, {"HF_TOKEN": "hf_test_tok"}), \
+                 patch.object(hfu, "fetch_hf_db_records", return_value=[{"role": "chapter_zip"}]), \
+                 patch.object(nim, "ensure_novel_assets", return_value={}), \
+                 patch.object(nim, "ensure_novel_font", return_value=None), \
+                 patch.object(cg, "generate_series_assets_bundle", return_value={"cover": cov_p, "poster": pos_p}), \
+                 patch.object(hfu, "HfApi", return_value=fake_api), \
+                 patch.object(hfu, "_hf_call_with_backoff", return_value=None), \
+                 patch.object(hfu, "_update_remote_indexes", side_effect=lambda api, r, rt, t, f, recs, **kw: committed_records.extend(recs)), \
+                 patch.object(nim, "get_novel_info", return_value={
+                     "author": "Sing Shong",
+                     "genre": "Fantasy • Apocalypse",
+                     "status": "Completed",
+                     "description": "Only I know the end of this world.",
+                 }):
+                gau._ensure_series_assets_uploaded_on_hf(["Omniscient Reader's Viewpoint"], upload_target="hf")
+
+            roles = {r["role"] for r in committed_records}
+            self.assertEqual(roles, {"series_cover", "series_poster"})
+            for r in committed_records:
+                self.assertEqual(r.get("author"), "Sing Shong")
+                self.assertEqual(r.get("genre"), "Fantasy • Apocalypse")
+                self.assertEqual(r.get("status"), "Completed")
+
+    def test_send_zip_bundle_with_comma_thumb_and_accurate_fallback_reason(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            from PIL import Image
+
+            zip_p = os.path.join(tmp, "Omniscient Reader's Viewpoint - Chapters 347.zip")
+            cov_p = os.path.join(tmp, "Omniscient Reader's Viewpoint - Chapter 347 - Epilogue - Good and Evil, III_cover.webp")
+            with open(zip_p, "wb") as f:
+                f.write(b"PK\x03\x04" + b"Z" * 1024)
+            Image.new("RGB", (64, 64), (15, 25, 45)).save(cov_p, format="WEBP")
+
+            seen_uploads = []
+            def fake_post(url, data=None, files=None, timeout=None, **kw):
+                seen_uploads.append({"url": url, "data": dict(data or {}), "files": {k: v[0] for k, v in (files or {}).items()}})
+                resp = MagicMock()
+                resp.status_code = 200
+                resp.text = '{"ok":true}'
+                resp.json.return_value = {"ok": True}
+                return resp
+
+            with patch.object(tu, "get_credentials", return_value=("bot", "123")), \
+                 patch.object(tu.requests, "post", side_effect=fake_post):
+                ok = tu.send_zip_bundle_to_telegram(
+                    zip_path=zip_p,
+                    series_title="Omniscient Reader's Viewpoint",
+                    chapter_range="347",
+                    chapters_count=1,
+                    thumb_path=cov_p,
+                    hf_dl_url="https://dl.e-ux.workers.dev/?file=orv.dat",
+                )
+            self.assertTrue(ok)
+            self.assertEqual(len(seen_uploads), 1)
+            self.assertEqual(seen_uploads[0]["files"]["thumb"], "thumb.jpg")
+
+            # Under-50MB upload failure should NOT falsely claim '>50 MB without MTProto'
+            fallback_msgs = []
+            with patch.object(tu, "get_credentials", return_value=("bot", "123")), \
+                 patch.object(tu, "send_telegram_file", return_value=False), \
+                 patch.object(tu, "send_telegram_message", side_effect=lambda txt, **kw: fallback_msgs.append(txt) or True):
+                ok_fb = tu.send_zip_bundle_to_telegram(
+                    zip_path=zip_p,
+                    series_title="Omniscient Reader's Viewpoint",
+                    chapter_range="347",
+                    chapters_count=1,
+                    hf_dl_url="https://dl.e-ux.workers.dev/?file=orv.dat",
+                )
+            self.assertTrue(ok_fb)
+            self.assertTrue(fallback_msgs)
+            self.assertNotIn("&gt;50 MB", fallback_msgs[0])
+            self.assertIn("Bot API upload failed", fallback_msgs[0])
+
+    def test_trigger_kaggle_cell1_embeds_tarball_fallback_and_verify_website_waf_resilient(self):
+        import io
+        import tarfile
+        import urllib.error
+        import optimize_hf_images as ohi
+        import trigger_kaggle as tk
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "generate_and_upload.py"), "w", encoding="utf-8") as f:
+                f.write("# engine\n")
+            b64 = tk.build_engine_code_bundle(tmp)
+            cell1_lines = tk.build_kaggle_cell1_source(
+                repo_clone_url="https://x-access-token:badtok@github.com/isn-123/Audio-upload.git",
+                engine_dir="/kaggle/working/engine",
+                config_json="{}",
+                state_json="{}",
+                kaggle_api_token="kg_tok",
+                kaggle_user="mlitus",
+                gh_token="badtok",
+                gh_repo_slug="isn-123/Audio-upload",
+                api_key="fish",
+                runner_id=1,
+                batch_label="1/2",
+                upload_target="hf",
+                hf_token="hf",
+                hf_repo="ausable14/DB",
+                hf_folder="",
+                novels_stream_api_key="ns",
+                novels_stream_url="",
+                tg_api_id="",
+                tg_api_hash="",
+                tg_bot_token="",
+                tg_chat_id="",
+                engine_bundle_b64=b64,
+            )
+            cell1_src = "".join(cell1_lines)
+            self.assertIn("ENGINE_BUNDLE_B64", cell1_src)
+            import base64
+            with tarfile.open(fileobj=io.BytesIO(base64.b64decode(b64)), mode="r:gz") as tf:
+                self.assertIn("generate_and_upload.py", tf.getnames())
+
+        # WAF 403 on /api/public/home falls back cleanly instead of throwing uncaught HTTPError
+        with patch.dict(os.environ, {"NOVELS_STREAM_API_KEY": ""}, clear=False), \
+             patch("urllib.request.urlopen", side_effect=urllib.error.HTTPError("https://novelstream.site/api/public/home", 403, "Forbidden", {}, None)):
+            checks = ohi.verify_website_images("https://novelstream.site")
+        self.assertEqual(len(checks), 1)
+        self.assertTrue(checks[0].get("waf_blocked"))
+        self.assertEqual(checks[0].get("status"), 403)
 
 
 if __name__ == "__main__":

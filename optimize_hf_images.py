@@ -139,30 +139,57 @@ def _fetch_hf_range(url: str, start: int = 0, end: int = 31) -> bytes:
 
 def verify_website_images(base_url: str = "https://novelstream.site", max_checks: int = 12) -> list[dict]:
     """Verifies that live NovelsStream /m/... cover URLs load with HTTP 200 and valid image magic bytes."""
+    import urllib.error
+
     results = []
-    home_req = urllib.request.Request(f"{base_url.rstrip('/')}/api/public/home", headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(home_req, timeout=20) as resp:
-        home = json.loads(resp.read().decode("utf-8"))
+    base = base_url.rstrip("/")
+    req_headers = {
+        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Accept": "application/json, text/plain, */*",
+    }
+    home = None
+    try:
+        home_req = urllib.request.Request(f"{base}/api/public/home", headers=req_headers)
+        with urllib.request.urlopen(home_req, timeout=20) as resp:
+            home = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as he:
+        api_key = (os.getenv("NOVELS_STREAM_API_KEY") or "").strip()
+        if he.code in (401, 403) and api_key:
+            try:
+                ext_headers = dict(req_headers)
+                ext_headers["Authorization"] = f"Bearer {api_key}"
+                ext_req = urllib.request.Request(f"{base}/api/ext/novels", headers=ext_headers)
+                with urllib.request.urlopen(ext_req, timeout=20) as resp:
+                    ext_data = json.loads(resp.read().decode("utf-8"))
+                home = {"novels": ext_data.get("novels", []), "latestReleases": []}
+            except Exception as ext_exc:
+                return [{"label": "website:api_check", "url": f"{base}/api/ext/novels", "status": he.code, "valid_image": False, "waf_blocked": True, "error": f"/api/public/home HTTP {he.code}; /api/ext/novels failed: {ext_exc}"}]
+        else:
+            return [{"label": "website:public_home", "url": f"{base}/api/public/home", "status": he.code, "valid_image": False, "waf_blocked": he.code in (403, 429), "error": str(he)}]
+    except Exception as exc:
+        return [{"label": "website:public_home", "url": f"{base}/api/public/home", "status": 0, "valid_image": False, "error": str(exc)}]
 
     urls_to_check = []
-    for n in home.get("novels", []):
+    for n in (home or {}).get("novels", []):
         for key in ("coverUrl", "posterUrl"):
             u = n.get(key)
             if u:
                 urls_to_check.append((f"novel:{n.get('id')}:{key}", u))
-    for r in home.get("latestReleases", [])[:max_checks]:
+    for r in (home or {}).get("latestReleases", [])[:max_checks]:
         u = r.get("coverUrl") or r.get("episodeCoverUrl")
         if u:
             urls_to_check.append((f"release:{r.get('id')}", u))
 
     for label, u in urls_to_check[:max_checks]:
-        full_u = f"{base_url.rstrip('/')}{u}" if u.startswith("/") else u
+        full_u = f"{base}{u}" if u.startswith("/") else u
         try:
-            req = urllib.request.Request(full_u, headers={"User-Agent": "Mozilla/5.0"})
+            req = urllib.request.Request(full_u, headers=req_headers)
             with urllib.request.urlopen(req, timeout=20) as resp:
                 head = resp.read(24)
             ok = is_webp_bytes(head) or head.startswith(b"\xff\xd8") or head.startswith(b"\x89PNG")
             results.append({"label": label, "url": full_u, "status": 200, "valid_image": ok, "magic": head[:12].hex()})
+        except urllib.error.HTTPError as he:
+            results.append({"label": label, "url": full_u, "status": he.code, "valid_image": False, "waf_blocked": he.code in (403, 429), "error": str(he)})
         except Exception as e:
             results.append({"label": label, "url": full_u, "status": 0, "valid_image": False, "error": str(e)})
     return results

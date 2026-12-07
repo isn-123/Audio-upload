@@ -111,16 +111,23 @@ def handle_run_matrix(chat_id, custom_queue=""):
 
     def _run_all():
         for r in runners:
-            subprocess.run([
-                sys.executable, "trigger_kaggle.py",
-                "--runner-id", str(r["runner_id"]),
-                "--batch-label", r["batch_label"],
-                "--novel", r["novel"],
-                "--chapters", r["chapters"],
-                "--count", str(r["count"]),
-                "--upload-target", "hf",
-                "--mode", "audio_only",
-            ])
+            res = subprocess.run(
+                [
+                    sys.executable, "trigger_kaggle.py",
+                    "--runner-id", str(r["runner_id"]),
+                    "--batch-label", r["batch_label"],
+                    "--novel", r["novel"],
+                    "--chapters", r["chapters"],
+                    "--count", str(r["count"]),
+                    "--upload-target", "hf",
+                    "--mode", "audio_only",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            if res.returncode != 0:
+                detail = (res.stderr or res.stdout or "Unknown error").strip()[:300]
+                send_message(chat_id, f"❌ *Runner #{r['runner_id']} ({r['novel']}) dispatch failed:* `{detail}`")
             time.sleep(2)
 
     threading.Thread(target=_run_all, daemon=True).start()
@@ -168,11 +175,12 @@ def handle_upload(chat_id, text):
         cmd.extend(["--chapters", chapters, "--count", str(count)])
 
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    _, err = proc.communicate(timeout=60)
+    out, err = proc.communicate(timeout=60)
     if proc.returncode == 0:
         send_message(chat_id, f"✅ *Dispatched!* [Monitor on Kaggle](https://www.kaggle.com/code/{KAGGLE_USER}/audio-mega-audiobook-pipeline)")
     else:
-        send_message(chat_id, f"❌ *Dispatch Error:* `{err[:300]}`")
+        err_detail = (err or out or "Unknown dispatch error").strip()
+        send_message(chat_id, f"❌ *Dispatch Error:* `{err_detail[:300]}`")
 
 
 def main():

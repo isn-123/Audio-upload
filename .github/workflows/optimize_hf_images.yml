@@ -74,6 +74,7 @@ jobs:
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_REPO: ausable14/DB
+          NOVELS_STREAM_API_KEY: ${{ secrets.NOVELS_STREAM_API_KEY }}
         run: |
           ARGS="--quality ${{ github.event.inputs.quality || '86' }} --report hf_image_optimization_report.json"
           if [ "${{ github.event.inputs.use_hero_optimizer }}" = "true" ]; then
@@ -113,23 +114,26 @@ jobs:
       - name: Trigger NovelsStream Sync & Verify Website
         if: ${{ github.event.inputs.trigger_sync != 'false' }}
         env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
           NOVELS_STREAM_API_KEY: ${{ secrets.NOVELS_STREAM_API_KEY }}
+          INPUT_NOVELS: ${{ github.event.inputs.novels || '' }}
         run: |
-          python3 -u trigger_novels_stream_sync.py \
-            --novels reverend-insanity shadow-slave the-authors-pov the-nameless-extra-i-proofread-this-world lord-of-the-mysteries \
-            --operations covers novel_metadata audiobook_metadata \
-            --per-novel \
-            --split-operations \
-            --stall-timeout 120 \
-            --sync-fallback
+          SYNC_CMD=(python3 -u trigger_novels_stream_sync.py --operations covers novel_metadata audiobook_metadata --per-novel --split-operations --stall-timeout 120 --sync-fallback)
+          if [ -n "$INPUT_NOVELS" ]; then
+            IFS='|' read -r -a NOVEL_ARR <<< "$INPUT_NOVELS"
+            SYNC_CMD+=(--novels "${NOVEL_ARR[@]}")
+          fi
+          "${SYNC_CMD[@]}"
           python3 - <<'EOF'
           import json
           from optimize_hf_images import verify_website_images
           checks = verify_website_images()
           print("Live website verification:", json.dumps(checks, indent=2))
-          bad = [c for c in checks if not c.get("valid_image")]
+          bad = [c for c in checks if not c.get("valid_image") and not c.get("waf_blocked")]
           if bad:
               raise SystemExit(f"Verification failed for {len(bad)} image(s): {bad}")
+          if any(c.get("waf_blocked") for c in checks):
+              print("[!] Note: Live website endpoint returned WAF challenge (403/429) from runner IP; skipped strict image check.")
           EOF
 
       - name: Upload Optimization Report & Generated Series Covers

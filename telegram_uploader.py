@@ -9,11 +9,15 @@ and packages clean releases into ./output/.
 
 import html
 import json
+import mimetypes
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
+
+import requests
 
 from audio_utils import (
     embed_chapters_into_audio,
@@ -112,23 +116,32 @@ def send_telegram_photo(
     if not b_token or not c_id:
         return False
 
-    cmd = [
-        "curl",
-        "-s",
-        "-X",
-        "POST",
-        f"https://api.telegram.org/bot{b_token}/sendPhoto",
-        "-F",
-        f"chat_id={c_id}",
-        "-F",
-        f"photo=@{image_path}",
-    ]
+    data = {"chat_id": str(c_id)}
     if caption:
-        cmd.extend(["-F", f"caption={caption}", "-F", f"parse_mode={parse_mode}"])
+        data["caption"] = caption
+        data["parse_mode"] = parse_mode
     if reply_markup:
-        cmd.extend(["-F", f"reply_markup={json.dumps(reply_markup)}"])
-    res = subprocess.run(cmd, capture_output=True, text=True)
-    return res.returncode == 0 and '"ok":true' in res.stdout
+        data["reply_markup"] = json.dumps(reply_markup)
+
+    photo_name = os.path.basename(image_path)
+    photo_mime = mimetypes.guess_type(photo_name)[0] or "image/jpeg"
+    try:
+        with open(image_path, "rb") as fh:
+            resp = requests.post(
+                f"https://api.telegram.org/bot{b_token}/sendPhoto",
+                data=data,
+                files={"photo": (photo_name, fh, photo_mime)},
+                timeout=120,
+            )
+        ok_flag = False
+        try:
+            body = resp.json()
+            ok_flag = bool(isinstance(body, dict) and body.get("ok") is True)
+        except Exception:
+            ok_flag = '"ok":true' in str(getattr(resp, "text", "") or "")
+        return int(getattr(resp, "status_code", 0) or 0) == 200 and ok_flag
+    except Exception:
+        return False
 
 
 def bundle_to_output(
@@ -306,33 +319,59 @@ def send_telegram_file(
     else:
         endpoint, file_field = "sendDocument", "document"
 
-    cmd = [
-        "curl",
-        "-s",
-        "-X",
-        "POST",
-        f"https://api.telegram.org/bot{b_token}/{endpoint}",
-        "-F",
-        f"chat_id={c_id}",
-        "-F",
-        f"{file_field}=@{filepath}",
-    ]
+    data = {"chat_id": str(c_id)}
     if caption:
-        cmd.extend(["-F", f"caption={caption}", "-F", "parse_mode=HTML"])
-    if thumb_path and os.path.exists(thumb_path):
-        cmd.extend(["-F", f"thumb=@{thumb_path}"])
+        data["caption"] = caption
+        data["parse_mode"] = "HTML"
     if endpoint == "sendAudio":
         if title:
-            cmd.extend(["-F", f"title={title}"])
+            data["title"] = title
         if performer:
-            cmd.extend(["-F", f"performer={performer}"])
+            data["performer"] = performer
 
-    res = subprocess.run(cmd, capture_output=True, text=True)
-    if res.returncode == 0 and '"ok":true' in res.stdout:
-        print(f"[✓] Delivered '{filename}' ({file_mb} MB) to Telegram!", flush=True)
-        return True
-    print(f"[!] Telegram upload returned: {res.stdout}", flush=True)
-    return False
+    main_mime = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    opened_files = []
+    try:
+        f_main = open(filepath, "rb")
+        opened_files.append(f_main)
+        files = {file_field: (filename, f_main, main_mime)}
+
+        if thumb_path and os.path.exists(thumb_path):
+            thumb_name = os.path.basename(thumb_path)
+            thumb_mime = mimetypes.guess_type(thumb_name)[0] or "image/jpeg"
+            f_thumb = open(thumb_path, "rb")
+            opened_files.append(f_thumb)
+            # Send clean safe filename for Telegram thumb multipart header while preserving content
+            safe_thumb_name = "thumb" + (os.path.splitext(thumb_name)[1].lower() or ".jpg")
+            files["thumb"] = (safe_thumb_name, f_thumb, thumb_mime)
+
+        resp = requests.post(
+            f"https://api.telegram.org/bot{b_token}/{endpoint}",
+            data=data,
+            files=files,
+            timeout=180,
+        )
+        ok_flag = False
+        try:
+            body = resp.json()
+            ok_flag = bool(isinstance(body, dict) and body.get("ok") is True)
+        except Exception:
+            ok_flag = '"ok":true' in str(getattr(resp, "text", "") or "")
+        if int(getattr(resp, "status_code", 0) or 0) == 200 and ok_flag:
+            print(f"[✓] Delivered '{filename}' ({file_mb} MB) to Telegram!", flush=True)
+            return True
+        err_preview = str(getattr(resp, "text", "") or "").strip()[:300]
+        print(f"[!] Telegram upload failed (HTTP {getattr(resp, 'status_code', '?')}): {err_preview}", flush=True)
+        return False
+    except Exception as exc:
+        print(f"[!] Telegram upload exception for '{filename}': {exc}", flush=True)
+        return False
+    finally:
+        for fh in opened_files:
+            try:
+                fh.close()
+            except Exception:
+                pass
 
 
 def create_subtitles_pack_zip(
@@ -590,7 +629,7 @@ def send_zip_bundle_to_telegram(
     if thumb_path and os.path.exists(thumb_path) and not thumb_path.lower().endswith((".jpg", ".jpeg")):
         try:
             from PIL import Image
-            tmp_jpg_thumb = f"{os.path.splitext(thumb_path)[0]}_tgthumb_{os.getpid()}.jpg"
+            tmp_jpg_thumb = os.path.join(tempfile.gettempdir(), f"ns_tgthumb_{os.getpid()}.jpg")
             with Image.open(thumb_path) as im:
                 im.convert("RGB").resize((320, int(320 * im.height / max(1, im.width))), Image.Resampling.LANCZOS).save(tmp_jpg_thumb, "JPEG", quality=85)
             tg_thumb = tmp_jpg_thumb
@@ -617,8 +656,13 @@ def send_zip_bundle_to_telegram(
             [{"text": f"📦 Download {ch_label} ZIP ({zip_mb} MB)", "url": hf_dl_url}],
             [{"text": "🌐 Web Player", "url": "https://novelstream.site"}],
         ]
+        skip_reason = (
+            "&gt;50 MB without MTProto"
+            if zip_mb > 49.5
+            else "Telegram Bot API upload failed — download directly from HF below"
+        )
         return send_telegram_message(
-            cap + "\n<i>Direct Telegram upload skipped (&gt;50 MB without MTProto).</i>",
+            cap + f"\n<i>Direct Telegram upload skipped ({skip_reason}).</i>",
             chat_id=c_id,
             token=b_token,
             reply_markup={"inline_keyboard": buttons},

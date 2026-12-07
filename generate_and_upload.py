@@ -156,9 +156,149 @@ def extract_series_title_from_chapters(chapter_files: list) -> str:
     return "Novel Audiobook"
 
 
-def run_command_live(cmd: list) -> int:
+_THREAD_SERIES_CONTEXT = threading.local()
+
+
+def _build_chapter_audio_output_path(input_file: str, series_title: str = "", target_format: str = "opus"):
+    """Computes a deterministic, chapter-specific output audio filename for `-o` isolation."""
+    if not input_file:
+        return None
+    ext = (target_format or "opus").lstrip(".").lower() or "opus"
+    xml_meta = {}
+    file_title = ""
+    low = input_file.lower()
+    if low.endswith(".zip") and os.path.exists(input_file):
+        try:
+            import xml.etree.ElementTree as ET
+            import zipfile
+
+            with zipfile.ZipFile(input_file, "r") as zf:
+                for member in zf.namelist():
+                    if os.path.basename(member).lower() == "comicinfo.xml":
+                        root = ET.fromstring(zf.read(member))
+                        for child in root:
+                            tag = child.tag.split("}")[-1].lower()
+                            if tag in ("title", "series", "writer", "number"):
+                                xml_meta[tag] = child.text
+                        break
+        except Exception:
+            pass
+    elif low.endswith((".html", ".htm", ".xhtml")) and os.path.exists(input_file):
+        try:
+            with open(input_file, "r", encoding="utf-8", errors="ignore") as f:
+                raw_html = f.read(16384)
+            m_t = re.search(r"<title[^>]*>(.*?)</title>", raw_html, re.IGNORECASE | re.DOTALL)
+            if m_t:
+                file_title = re.sub(r"\s+", " ", m_t.group(1)).strip()
+        except Exception:
+            pass
+
+    eff_series = (series_title or getattr(_THREAD_SERIES_CONTEXT, "series_title", "") or "").strip()
+    if eff_series in ("Novel Audiobook", "Audiobook"):
+        eff_series = ""
+
+    try:
+        from audiobook_generator import resolve_chapter_metadata, sanitize_filename_component
+        meta = resolve_chapter_metadata(
+            xml_meta,
+            file_title=file_title,
+            input_path=input_file,
+            series_env=eff_series,
+        )
+        clean_series = sanitize_filename_component(meta.get("series") or "")
+        clean_title = sanitize_filename_component(meta.get("title") or "")
+        ch_num_str = str(meta.get("number") or "").strip()
+    except Exception:
+        ch_num, ch_t = extract_chapter_info_from_filename(input_file)
+        clean_series = re.sub(r'[\\/:*?"<>|]+', "-", eff_series).strip(" .")
+        clean_title = re.sub(r'[\\/:*?"<>|]+', "-", ch_t or f"Chapter {ch_num or 1}").strip(" .")
+        ch_num_str = str(ch_num or 1)
+
+    if ch_num_str and ch_num_str != "0" and not re.search(rf"(?<!\d)0*{re.escape(ch_num_str)}(?!\d)", clean_title):
+        if clean_title and clean_title.lower() not in ("unknown title", "chapter"):
+            clean_title = f"Chapter {ch_num_str} - {clean_title}"
+        else:
+            clean_title = f"Chapter {ch_num_str}"
+
+    if clean_series and clean_series.lower() not in ("audiobook", "novel audiobook"):
+        return f"{clean_series} - {clean_title}.{ext}"
+    return f"{clean_title}.{ext}"
+
+
+def _ensure_series_assets_uploaded_on_hf(series_titles: list, upload_target: str = "hf") -> None:
+    """Ensures 2:3 series_cover and 16:9 series_poster exist on HF for uploaded series."""
+    if str(upload_target or "").strip().lower() != "hf":
+        return
+
+    seen = set()
+    unique_titles = []
+    for st in series_titles or []:
+        clean = str(st or "").strip()
+        if not clean or clean in ("Novel Audiobook", "Audiobook"):
+            continue
+        key = clean.lower()
+        if key not in seen:
+            seen.add(key)
+            unique_titles.append(clean)
+    if not unique_titles:
+        return
+
+    try:
+        import tempfile
+        import cover_generator as cg
+        import hf_uploader
+        import novel_info_manager as nim
+    except Exception as e:
+        print(f"[!] Warning: Series cover/poster helper unavailable: {e}", flush=True)
+        return
+
+    hf_token = (os.getenv("HF_TOKEN") or "").strip()
+    if not hf_token:
+        return
+    for series_title in unique_titles:
+        try:
+            existing = hf_uploader.fetch_hf_db_records(series_title, token=hf_token) or []
+            roles = {str(r.get("role") or "").strip().lower() for r in existing if isinstance(r, dict)}
+            need_cover = "series_cover" not in roles
+            need_poster = "series_poster" not in roles
+            if not need_cover and not need_poster:
+                continue
+
+            print(
+                f"\n🎨 Ensuring series artwork on Hugging Face for '{series_title}' "
+                f"(missing: {', '.join([x for x, m in [('series_cover', need_cover), ('series_poster', need_poster)] if m])})...",
+                flush=True,
+            )
+            has_local_cover = any(os.path.exists(os.path.join("./novel", f"{series_title}_cover.{ext}")) for ext in ("jpg", "jpeg", "png", "webp"))
+            has_local_bg = any(os.path.exists(os.path.join("./novel", f"{series_title}_thumb_bg.{ext}")) for ext in ("png", "jpg", "jpeg", "webp"))
+            if not has_local_cover or not has_local_bg:
+                try:
+                    nim.ensure_novel_assets(series_title, target_dir="./novel")
+                    nim.ensure_novel_font(series_title, target_dir="./fonts")
+                except Exception as asset_err:
+                    print(f"[!] Non-fatal GDrive series asset prefetch warning for '{series_title}': {asset_err}", flush=True)
+
+            with tempfile.TemporaryDirectory(prefix="ns_series_assets_") as tmp_assets_dir:
+                assets = cg.generate_series_assets_bundle(series_title, out_dir=tmp_assets_dir) or {}
+                cov_path = assets.get("cover") if (need_cover and assets.get("cover") and os.path.exists(assets["cover"])) else None
+                pos_path = assets.get("poster") if (need_poster and assets.get("poster") and os.path.exists(assets["poster"])) else None
+                if cov_path or pos_path:
+                    res = hf_uploader.upload_series_covers_to_hf(
+                        series_title=series_title,
+                        cover_path=cov_path,
+                        poster_path=pos_path,
+                        token=hf_token or None,
+                    )
+                    print(f"[✓] Uploaded series artwork to HF for '{series_title}': {list((res or {}).keys())}", flush=True)
+                else:
+                    print(f"[!] Warning: Could not generate series_cover/series_poster for '{series_title}'.", flush=True)
+        except Exception as exc:
+            print(f"[!] Non-fatal error syncing series cover/poster for '{series_title}': {exc}", flush=True)
+
+
+def run_command_live(cmd: list, env: dict = None) -> int:
     """Executes subcommand and streams output line-by-line in real time."""
-    process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+    process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, env=env)
     for line in iter(process.stdout.readline, ""):
         print(line, end="", flush=True)
     process.stdout.close()
@@ -436,19 +576,58 @@ def dispatch_upload(
     return True
 
 
-def _find_existing_chapter_audio(ch_num: int):
+def _audio_filename_matches_chapter(fname: str, ch_num: int, series_title: str = "") -> bool:
+    """Checks whether a single-chapter audio filename belongs to an exact chapter number (no prefix substring collisions)."""
+    if ch_num is None or int(ch_num) <= 0:
+        return False
+    base_name = os.path.basename(fname)
+    if "Chapters " in base_name:
+        return False
+    stem = os.path.splitext(base_name)[0]
+    eff_series = (series_title or "").strip()
+    if eff_series and eff_series not in ("Novel Audiobook", "Audiobook") and " - " in stem:
+        prefix = stem.split(" - ", 1)[0].strip().lower()
+        p_norm = re.sub(r"[^a-z0-9]+", "", prefix)
+        s_norm = re.sub(r"[^a-z0-9]+", "", eff_series.lower())
+        if p_norm and s_norm and p_norm != s_norm:
+            return False
+    num_pat = rf"0*{int(ch_num)}(?!\d)"
+    return bool(
+        re.search(rf"(?:^|[\s\-_:])(?:Chapter|Episode|Ch\.?|Ep\.?)\s*(?:[-–—:]\s*)?{num_pat}", stem, re.I)
+        or re.search(rf"(?:^|_|\-){num_pat}$", stem)
+    )
+
+
+def _find_existing_chapter_audio(ch_num: int, series_title: str = ""):
     """Finds an already synthesized non-compilation chapter audio file."""
     for f in sorted(os.listdir("."), key=os.path.getmtime, reverse=True):
-        if f.endswith((".opus", ".mp3", ".wav", ".m4a")) and "Chapters " not in f:
-            if f"Chapter {ch_num}" in f or f"Episode {ch_num}" in f or f"_{ch_num}" in f:
-                if os.path.exists(f) and os.path.getsize(f) > 1024 and (get_audio_duration(f) or 0) > 3.0:
-                    return f
+        if f.endswith((".opus", ".mp3", ".wav", ".m4a")) and _audio_filename_matches_chapter(f, ch_num, series_title=series_title):
+            if os.path.exists(f) and os.path.getsize(f) > 1024 and (get_audio_duration(f) or 0) > 3.0:
+                return f
     return None
 
 
-def _synthesize_chapter(input_file: str, threads: int, speed: float, target_format: str, extra_flags: list = None):
-    """Runs audiobook_generator.py on a single chapter file and returns output audio path."""
-    existing_audios = set(f for f in os.listdir(".") if f.endswith((".opus", ".mp3", ".wav", ".m4a")))
+def _synthesize_chapter(
+    input_file: str,
+    threads: int,
+    speed: float,
+    target_format: str,
+    extra_flags: list = None,
+    output_path: str = None,
+    series_title: str = "",
+):
+    """Runs audiobook_generator.py on a single chapter file with isolated `-o` output and env."""
+    eff_series = (series_title or getattr(_THREAD_SERIES_CONTEXT, "series_title", "") or "").strip()
+    if eff_series in ("Novel Audiobook", "Audiobook"):
+        eff_series = ""
+
+    target_output = output_path or _build_chapter_audio_output_path(
+        input_file,
+        series_title=eff_series,
+        target_format=target_format,
+    )
+    has_output_flag = bool(extra_flags and any(str(fl) in ("-o", "--output") for fl in extra_flags))
+
     cmd = [
         sys.executable,
         "-u",
@@ -462,23 +641,31 @@ def _synthesize_chapter(input_file: str, threads: int, speed: float, target_form
         "-f",
         target_format,
     ]
+    if target_output and not has_output_flag:
+        cmd.extend(["-o", target_output])
     if extra_flags:
         cmd.extend(extra_flags)
 
-    ret = run_command_live(cmd)
+    child_env = None
+    if eff_series:
+        child_env = os.environ.copy()
+        child_env["SERIES_TITLE"] = eff_series
+
+    ret = run_command_live(cmd, env=child_env)
     if ret != 0:
         return None
 
-    current_audios = [f for f in os.listdir(".") if f.endswith((".opus", ".mp3", ".wav", ".m4a"))]
-    new_audios = [f for f in current_audios if f not in existing_audios]
-    if new_audios:
-        return new_audios[0]
+    if target_output and os.path.exists(target_output) and os.path.getsize(target_output) > 0:
+        if os.path.dirname(os.path.abspath(target_output)) == os.path.abspath("."):
+            return os.path.basename(target_output)
+        return target_output
 
+    current_audios = [f for f in os.listdir(".") if f.endswith((".opus", ".mp3", ".wav", ".m4a"))]
     ch_num, _ = extract_chapter_info_from_filename(input_file)
     for f in sorted(current_audios, key=os.path.getmtime, reverse=True):
-        if f"Chapter {ch_num}" in f or f"Episode {ch_num}" in f or f"_{ch_num}" in f:
+        if _audio_filename_matches_chapter(f, ch_num, series_title=eff_series):
             return f
-    return sorted(current_audios, key=os.path.getmtime, reverse=True)[0] if current_audios else None
+    return None
 
 
 def _move_to_completed(chapter_files: list):
@@ -522,19 +709,23 @@ def process_single_chapter(
 
     notify_job_start(series_title, f"Chapter {ch_num}", runner_id=runner_id, batch_label=batch_label)
 
-    audio_path = None if force_tts else _find_existing_chapter_audio(ch_num)
+    audio_path = None if force_tts else _find_existing_chapter_audio(ch_num, series_title=series_title)
     reused_audio = bool(audio_path)
     if audio_path:
         print(f"[✓] Reusing existing chapter audio: {audio_path}", flush=True)
     else:
-        prev_series_env = os.environ.get("SERIES_TITLE")
-        if series_title and series_title not in ("Novel Audiobook", "Audiobook") and not prev_series_env:
-            os.environ["SERIES_TITLE"] = series_title
+        prev_thread_series = getattr(_THREAD_SERIES_CONTEXT, "series_title", "")
+        _THREAD_SERIES_CONTEXT.series_title = series_title
         try:
-            audio_path = _synthesize_chapter(input_file, threads, speed, target_format, extra_flags=gen_flags)
+            audio_path = _synthesize_chapter(
+                input_file,
+                threads,
+                speed,
+                target_format,
+                extra_flags=gen_flags,
+            )
         finally:
-            if not prev_series_env and series_title and series_title not in ("Novel Audiobook", "Audiobook"):
-                os.environ.pop("SERIES_TITLE", None)
+            _THREAD_SERIES_CONTEXT.series_title = prev_thread_series
         if not audio_path:
             print(f"[✗] Audiobook synthesis failed for {input_file}", flush=True)
             return False
@@ -1192,6 +1383,10 @@ def main():
             uploaded_series_titles.append(extract_series_title_from_chapters([input_path]))
 
     if uploaded_series_titles:
+        _ensure_series_assets_uploaded_on_hf(
+            series_titles=uploaded_series_titles,
+            upload_target=upload_target,
+        )
         run_post_upload_sync(
             series_titles=uploaded_series_titles,
             upload_target=upload_target,

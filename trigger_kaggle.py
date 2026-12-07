@@ -5,11 +5,14 @@ Uses unlimited Kaggle CPU runners by default (no GPU quota burned) with optional
 """
 
 import argparse
+import base64
+import io
 import json
 import os
 import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 
@@ -22,6 +25,116 @@ except ImportError:
 def get_github_token() -> str:
     """Retrieves GitHub PAT from environment."""
     return (os.environ.get("GH_PAT") or os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
+
+
+def build_engine_code_bundle(repo_dir: str = ".") -> str:
+    """Packs essential repo Python modules, configs, and lightweight fonts into a base64 .tar.gz fallback."""
+    root = os.path.abspath(repo_dir)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        for dirpath, dirnames, filenames in os.walk(root):
+            rel_dir = os.path.relpath(dirpath, root)
+            dirnames[:] = [
+                d for d in sorted(dirnames)
+                if d not in {".git", "__pycache__", ".pytest_cache", ".mypy_cache", "output", "output_covers", "chapters", "completed", "node_modules"}
+            ]
+            for fn in sorted(filenames):
+                full_p = os.path.join(dirpath, fn)
+                rel_p = fn if rel_dir == "." else os.path.join(rel_dir, fn)
+                rel_norm = rel_p.replace("\\", "/")
+                include = False
+                if rel_dir == "." and (fn.endswith(".py") or fn in ("requirements.txt", "config.json", "state.json")):
+                    include = True
+                elif rel_norm.startswith("novel/") and fn.lower().endswith(".txt"):
+                    include = True
+                elif rel_norm.startswith("fonts/") and fn.lower().endswith((".ttf", ".otf")):
+                    include = True
+                elif rel_norm.startswith("audits/") and fn.lower().endswith(".json") and os.path.getsize(full_p) <= 1_500_000:
+                    include = True
+                if include and os.path.isfile(full_p):
+                    tf.add(full_p, arcname=rel_norm)
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def build_kaggle_cell1_source(
+    repo_clone_url: str,
+    engine_dir: str,
+    config_json: str,
+    state_json: str,
+    kaggle_api_token: str,
+    kaggle_user: str,
+    gh_token: str,
+    gh_repo_slug: str,
+    api_key: str,
+    runner_id: int,
+    batch_label: str,
+    upload_target: str,
+    hf_token: str,
+    hf_repo: str,
+    hf_folder: str,
+    novels_stream_api_key: str,
+    novels_stream_url: str,
+    tg_api_id: str,
+    tg_api_hash: str,
+    tg_bot_token: str,
+    tg_chat_id: str,
+    engine_bundle_b64: str = "",
+) -> list[str]:
+    """Builds Kaggle Cell 1 script with embedded tarball fallback when private git clone fails."""
+    has_token = bool(gh_token and "@" in repo_clone_url)
+    return [
+        "import base64, io, os, sys, subprocess, tarfile\n",
+        f"clone_url = {json.dumps(repo_clone_url)}\n",
+        f"has_clone_token = {'True' if has_token else 'False'}\n",
+        f"target_dir = {json.dumps(engine_dir)}\n",
+        f"ENGINE_BUNDLE_B64 = {json.dumps(engine_bundle_b64)}\n",
+        "if os.path.exists(target_dir):\n",
+        '    subprocess.run(["git", "-C", target_dir, "fetch", "--depth", "1", "origin", "main"], check=False)\n',
+        '    subprocess.run(["git", "-C", target_dir, "reset", "--hard", "origin/main"], check=False)\n',
+        "else:\n",
+        "    cloned = False\n",
+        "    clone_err = ''\n",
+        "    if has_clone_token:\n",
+        '        r = subprocess.run(["git", "clone", "--depth", "1", clone_url, target_dir], capture_output=True, text=True)\n',
+        "        cloned = (r.returncode == 0)\n",
+        "        clone_err = (r.stderr or r.stdout or '').strip()\n",
+        "    if not cloned:\n",
+        "        if ENGINE_BUNDLE_B64:\n",
+        "            os.makedirs(target_dir, exist_ok=True)\n",
+        "            with tarfile.open(fileobj=io.BytesIO(base64.b64decode(ENGINE_BUNDLE_B64)), mode='r:gz') as tf:\n",
+        "                tf.extractall(target_dir)\n",
+        '            print(f"[!] git clone unavailable ({clone_err[:120] or \'no GH_PAT\'}); extracted embedded engine bundle into {target_dir}")\n',
+        "        else:\n",
+        '            raise RuntimeError("Git clone failed: " + clone_err)\n',
+        "os.chdir(target_dir)\n",
+        "sys.path.insert(0, target_dir)\n",
+        'with open("config.json", "w") as f:\n    f.write(' + json.dumps(config_json) + ")\n",
+        'with open("state.json", "w") as f:\n    f.write(' + json.dumps(state_json) + ")\n",
+        'kaggle_dir = os.path.expanduser("~/.kaggle")\n',
+        "os.makedirs(kaggle_dir, exist_ok=True)\n",
+        'with open(os.path.join(kaggle_dir, "access_token"), "w") as f:\n    f.write(' + json.dumps(kaggle_api_token) + ' + "\\n")\n',
+        'os.chmod(os.path.join(kaggle_dir, "access_token"), 0o600)\n',
+        f'os.environ["KAGGLE_API_TOKEN"] = {json.dumps(kaggle_api_token)}\n',
+        f'os.environ["KAGGLE_USERNAME"] = {json.dumps(kaggle_user)}\n',
+        f'os.environ["GH_PAT"] = {json.dumps(gh_token)}\n',
+        f'os.environ["GH_REPO_SLUG"] = {json.dumps(gh_repo_slug)}\n',
+        f'os.environ["FISH_AUDIO_API_KEY"] = {json.dumps(api_key)}\n',
+        f'os.environ["RUNNER_ID"] = {json.dumps(str(runner_id))}\n',
+        f'os.environ["BATCH_LABEL"] = {json.dumps(batch_label)}\n',
+        f'os.environ["UPLOAD_TARGET"] = {json.dumps(upload_target)}\n',
+        f'os.environ["HF_TOKEN"] = {json.dumps(hf_token)}\n',
+        f'os.environ["HF_REPO"] = {json.dumps(hf_repo)}\n',
+        f'os.environ["HF_FOLDER"] = {json.dumps(hf_folder)}\n',
+        f'os.environ["NOVELS_STREAM_API_KEY"] = {json.dumps(novels_stream_api_key)}\n',
+        f'if {json.dumps(novels_stream_url)}: os.environ["NOVELS_STREAM_URL"] = {json.dumps(novels_stream_url)}\n',
+        f'os.environ["TG_API_ID"] = {json.dumps(tg_api_id)}\n',
+        f'os.environ["TELEGRAM_API_ID"] = {json.dumps(tg_api_id)}\n',
+        f'os.environ["TG_API_HASH"] = {json.dumps(tg_api_hash)}\n',
+        f'os.environ["TELEGRAM_API_HASH"] = {json.dumps(tg_api_hash)}\n',
+        f'os.environ["TELEGRAM_BOT_TOKEN"] = {json.dumps(tg_bot_token)}\n',
+        f'os.environ["TELEGRAM_CHAT_ID"] = {json.dumps(tg_chat_id)}\n',
+        'print("[✓] Audio engine & credentials ready!")\n',
+    ]
 
 
 def main():
@@ -49,6 +162,7 @@ def main():
     parser.add_argument("--gpu", action="store_true", default=False, help="Enable Kaggle T4 GPU (e.g. for Whisper alignment).")
     parser.add_argument("--wait", action="store_true", help="Wait and stream kernel status until completion.")
     parser.add_argument("--no-sync", action="store_true", help="Skip NovelsStream sync inside Kaggle notebook.")
+    parser.add_argument("--chapters-per-zip", type=int, default=int(os.getenv("CHAPTERS_PER_ZIP", "50") or "50"), help="Maximum chapters packed per Hugging Face ZIP bundle.")
     parser.add_argument("-p", "--privacy", default="private", help=argparse.SUPPRESS)
     parser.add_argument("--playlist-name", default="", help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -133,6 +247,7 @@ def main():
     print(f"   ⚙️ Compute:  {'CPU Unlimited' if is_cpu_only else 'GPU Tesla T4'}")
     print(f"   🏷️ Kernel:   {kaggle_user}/{kernel_slug}")
 
+    engine_bundle_b64 = build_engine_code_bundle(".")
     notebook = {
         "cells": [
             {
@@ -148,46 +263,30 @@ def main():
                 "execution_count": None,
                 "metadata": {},
                 "outputs": [],
-                "source": [
-                    "import os, sys, subprocess\n",
-                    f"clone_url = {json.dumps(repo_clone_url)}\n",
-                    f"target_dir = {json.dumps(engine_dir)}\n",
-                    "if os.path.exists(target_dir):\n",
-                    '    subprocess.run(["git", "-C", target_dir, "fetch", "--depth", "1", "origin", "main"], check=False)\n',
-                    '    subprocess.run(["git", "-C", target_dir, "reset", "--hard", "origin/main"], check=False)\n',
-                    "else:\n",
-                    '    r = subprocess.run(["git", "clone", "--depth", "1", clone_url, target_dir], capture_output=True, text=True)\n',
-                    "    if r.returncode != 0:\n",
-                    '        raise RuntimeError("Git clone failed: " + r.stderr)\n',
-                    "os.chdir(target_dir)\n",
-                    "sys.path.insert(0, target_dir)\n",
-                    'with open("config.json", "w") as f:\n    f.write(' + json.dumps(config_json) + ")\n",
-                    'with open("state.json", "w") as f:\n    f.write(' + json.dumps(state_json) + ")\n",
-                    'kaggle_dir = os.path.expanduser("~/.kaggle")\n',
-                    "os.makedirs(kaggle_dir, exist_ok=True)\n",
-                    'with open(os.path.join(kaggle_dir, "access_token"), "w") as f:\n    f.write(' + json.dumps(kaggle_api_token) + ' + "\\n")\n',
-                    'os.chmod(os.path.join(kaggle_dir, "access_token"), 0o600)\n',
-                    f'os.environ["KAGGLE_API_TOKEN"] = {json.dumps(kaggle_api_token)}\n',
-                    f'os.environ["KAGGLE_USERNAME"] = {json.dumps(kaggle_user)}\n',
-                    f'os.environ["GH_PAT"] = {json.dumps(gh_token)}\n',
-                    f'os.environ["GH_REPO_SLUG"] = {json.dumps(gh_repo_slug)}\n',
-                    f'os.environ["FISH_AUDIO_API_KEY"] = {json.dumps(api_key)}\n',
-                    f'os.environ["RUNNER_ID"] = {json.dumps(str(runner_id))}\n',
-                    f'os.environ["BATCH_LABEL"] = {json.dumps(batch_label)}\n',
-                    f'os.environ["UPLOAD_TARGET"] = {json.dumps(upload_target)}\n',
-                    f'os.environ["HF_TOKEN"] = {json.dumps(hf_token)}\n',
-                    f'os.environ["HF_REPO"] = {json.dumps(hf_repo)}\n',
-                    f'os.environ["HF_FOLDER"] = {json.dumps(hf_folder)}\n',
-                    f'os.environ["NOVELS_STREAM_API_KEY"] = {json.dumps(novels_stream_api_key)}\n',
-                    f'if {json.dumps(novels_stream_url)}: os.environ["NOVELS_STREAM_URL"] = {json.dumps(novels_stream_url)}\n',
-                    f'os.environ["TG_API_ID"] = {json.dumps(tg_api_id)}\n',
-                    f'os.environ["TELEGRAM_API_ID"] = {json.dumps(tg_api_id)}\n',
-                    f'os.environ["TG_API_HASH"] = {json.dumps(tg_api_hash)}\n',
-                    f'os.environ["TELEGRAM_API_HASH"] = {json.dumps(tg_api_hash)}\n',
-                    f'os.environ["TELEGRAM_BOT_TOKEN"] = {json.dumps(tg_bot_token)}\n',
-                    f'os.environ["TELEGRAM_CHAT_ID"] = {json.dumps(tg_chat_id)}\n',
-                    'print("[✓] Audio engine & credentials ready!")\n',
-                ],
+                "source": build_kaggle_cell1_source(
+                    repo_clone_url=repo_clone_url,
+                    engine_dir=engine_dir,
+                    config_json=config_json,
+                    state_json=state_json,
+                    kaggle_api_token=kaggle_api_token,
+                    kaggle_user=kaggle_user,
+                    gh_token=gh_token,
+                    gh_repo_slug=gh_repo_slug,
+                    api_key=api_key,
+                    runner_id=runner_id,
+                    batch_label=batch_label,
+                    upload_target=upload_target,
+                    hf_token=hf_token,
+                    hf_repo=hf_repo,
+                    hf_folder=hf_folder,
+                    novels_stream_api_key=novels_stream_api_key,
+                    novels_stream_url=novels_stream_url,
+                    tg_api_id=tg_api_id,
+                    tg_api_hash=tg_api_hash,
+                    tg_bot_token=tg_bot_token,
+                    tg_chat_id=tg_chat_id,
+                    engine_bundle_b64=engine_bundle_b64,
+                ),
             },
             {
                 "cell_type": "code",
@@ -246,6 +345,7 @@ def main():
                     f"CHAPTERS = {json.dumps(chapters)}\n",
                     f"EXTRACT_COUNT = {count}\n",
                     f"CHAPTERS_PER_BATCH = {upload_batch_size}\n",
+                    f"CHAPTERS_PER_ZIP = {max(1, int(args.chapters_per_zip or 50))}\n",
                     f"UPLOAD_TARGET = {json.dumps(upload_target)}\n",
                     f"RUNNER_ID = {runner_id}\n",
                     f"BATCH_LABEL = {json.dumps(batch_label)}\n",
@@ -297,14 +397,14 @@ def main():
                         '    if not TRIGGER_SYNC: stitch_cmd.append("--no-sync")\n',
                         "    subprocess.run(stitch_cmd, check=True)\n",
                         'elif PIPELINE_MODE == "part_audio" and TOTAL_PARTS > 1:\n',
-                        '    part_cmd = ["python3", "-u", "/kaggle/working/engine/generate_and_upload.py", "-i", "/kaggle/working/engine/chapters/", "--upload-target", "hf", "--chapters-per-batch", str(CHAPTERS_PER_BATCH), "--runner-id", str(RUNNER_ID), "--batch-label", BATCH_LABEL, "--part", str(RUNNER_PART), "--total-parts", str(TOTAL_PARTS)]\n',
+                        '    part_cmd = ["python3", "-u", "/kaggle/working/engine/generate_and_upload.py", "-i", "/kaggle/working/engine/chapters/", "--upload-target", "hf", "--chapters-per-batch", str(CHAPTERS_PER_BATCH), "--chapters-per-zip", str(CHAPTERS_PER_ZIP), "--runner-id", str(RUNNER_ID), "--batch-label", BATCH_LABEL, "--part", str(RUNNER_PART), "--total-parts", str(TOTAL_PARTS)]\n',
                         '    if NOVEL_NAME: part_cmd.extend(["--series-title", NOVEL_NAME])\n',
                         '    if not TRIGGER_SYNC: part_cmd.append("--no-sync")\n',
                         "    subprocess.run(part_cmd, check=True)\n",
                         "    from stitch_and_upload import check_and_auto_stitch\n",
                         "    check_and_auto_stitch(novel_name=NOVEL_NAME, full_chapter_range=FULL_CHAPTER_RANGE or CHAPTERS, total_parts=TOTAL_PARTS, final_upload_target=FINAL_UPLOAD_TARGET, runner_part=RUNNER_PART)\n",
                         "else:\n",
-                        '    audio_cmd = ["python3", "-u", "/kaggle/working/engine/generate_and_upload.py", "-i", "/kaggle/working/engine/chapters/", "--upload-target", UPLOAD_TARGET, "--chapters-per-batch", str(CHAPTERS_PER_BATCH), "--runner-id", str(RUNNER_ID), "--batch-label", BATCH_LABEL]\n',
+                        '    audio_cmd = ["python3", "-u", "/kaggle/working/engine/generate_and_upload.py", "-i", "/kaggle/working/engine/chapters/", "--upload-target", UPLOAD_TARGET, "--chapters-per-batch", str(CHAPTERS_PER_BATCH), "--chapters-per-zip", str(CHAPTERS_PER_ZIP), "--runner-id", str(RUNNER_ID), "--batch-label", BATCH_LABEL]\n',
                         '    if NOVEL_NAME: audio_cmd.extend(["--series-title", NOVEL_NAME])\n',
                         '    if not TRIGGER_SYNC: audio_cmd.append("--no-sync")\n',
                         "    subprocess.run(audio_cmd, check=True)\n",
