@@ -27,33 +27,76 @@ def get_github_token() -> str:
     return (os.environ.get("GH_PAT") or os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
 
 
-def build_engine_code_bundle(repo_dir: str = ".") -> str:
-    """Packs essential repo Python modules, configs, and lightweight fonts into a base64 .tar.gz fallback."""
+def _select_font_files_for_bundle(fonts_dir: str, novel_name: str = "") -> list[str]:
+    """Selects lightweight font filenames for Kaggle bundle, skipping bulky apt-installed DejaVu fonts."""
+    if not os.path.isdir(fonts_dir):
+        return []
+    candidates = [
+        fn for fn in sorted(os.listdir(fonts_dir))
+        if fn.lower().endswith((".ttf", ".otf")) and not fn.lower().startswith("dejavu")
+    ]
+    if novel_name:
+        target_slug = re.sub(r"[^a-z0-9]+", "", novel_name.lower())
+        matched = [
+            fn for fn in candidates
+            if target_slug and target_slug in re.sub(r"[^a-z0-9]+", "", os.path.splitext(fn)[0].lower())
+        ]
+        if matched:
+            return matched
+    return [fn for fn in candidates if os.path.getsize(os.path.join(fonts_dir, fn)) <= 70_000]
+
+
+def build_engine_code_bundle(
+    repo_dir: str = ".",
+    novel_name: str = "",
+    mode: str = "audio_only",
+    max_b64_bytes: int = 450_000,
+) -> str:
+    """Packs compact runtime Python modules, configs, and matching font into a base64 .tar.gz fallback."""
     root = os.path.abspath(repo_dir)
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
-        for dirpath, dirnames, filenames in os.walk(root):
-            rel_dir = os.path.relpath(dirpath, root)
-            dirnames[:] = [
-                d for d in sorted(dirnames)
-                if d not in {".git", "__pycache__", ".pytest_cache", ".mypy_cache", "output", "output_covers", "chapters", "completed", "node_modules"}
-            ]
-            for fn in sorted(filenames):
-                full_p = os.path.join(dirpath, fn)
-                rel_p = fn if rel_dir == "." else os.path.join(rel_dir, fn)
-                rel_norm = rel_p.replace("\\", "/")
-                include = False
-                if rel_dir == "." and (fn.endswith(".py") or fn in ("requirements.txt", "config.json", "state.json")):
-                    include = True
-                elif rel_norm.startswith("novel/") and fn.lower().endswith(".txt"):
-                    include = True
-                elif rel_norm.startswith("fonts/") and fn.lower().endswith((".ttf", ".otf")):
-                    include = True
-                elif rel_norm.startswith("audits/") and fn.lower().endswith(".json") and os.path.getsize(full_p) <= 1_500_000:
-                    include = True
-                if include and os.path.isfile(full_p):
-                    tf.add(full_p, arcname=rel_norm)
-    return base64.b64encode(buf.getvalue()).decode("ascii")
+    is_reconstruct = (mode == "reconstruct")
+    skip_py = {"trigger_kaggle.py", "telegram_bot.py", "optimize_hf_images.py"}
+    if not is_reconstruct:
+        skip_py.add("reconstruct_audiobooks.py")
+
+    selected_fonts = set(_select_font_files_for_bundle(os.path.join(root, "fonts"), novel_name=novel_name))
+
+    def _pack(include_fonts: bool, include_audits: bool, extra_skip: set[str]) -> str:
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            for dirpath, dirnames, filenames in os.walk(root):
+                rel_dir = os.path.relpath(dirpath, root)
+                dirnames[:] = [
+                    d for d in sorted(dirnames)
+                    if d not in {
+                        ".git", "__pycache__", ".pytest_cache", ".mypy_cache",
+                        "output", "output_covers", "chapters", "completed",
+                        "tests", "node_modules", "novel",
+                    }
+                ]
+                for fn in sorted(filenames):
+                    full_p = os.path.join(dirpath, fn)
+                    rel_p = fn if rel_dir == "." else os.path.join(rel_dir, fn)
+                    rel_norm = rel_p.replace("\\", "/")
+                    inc = False
+                    if rel_dir == "." and fn not in extra_skip and (
+                        fn.endswith(".py") or fn in ("requirements.txt", "config.json", "state.json")
+                    ):
+                        inc = True
+                    elif include_fonts and rel_norm.startswith("fonts/") and fn in selected_fonts:
+                        inc = True
+                    elif include_audits and is_reconstruct and rel_norm.startswith("audits/") and fn.lower().endswith(".json") and os.path.getsize(full_p) <= 300_000:
+                        inc = True
+                    if inc and os.path.isfile(full_p):
+                        tf.add(full_p, arcname=rel_norm)
+        return base64.b64encode(buf.getvalue()).decode("ascii")
+
+    b64 = _pack(include_fonts=True, include_audits=is_reconstruct, extra_skip=skip_py)
+    if len(b64) > max_b64_bytes:
+        b64 = _pack(include_fonts=True, include_audits=False, extra_skip=skip_py)
+    if len(b64) > max_b64_bytes:
+        b64 = _pack(include_fonts=False, include_audits=False, extra_skip=skip_py)
+    return b64
 
 
 def build_kaggle_cell1_source(
@@ -82,12 +125,24 @@ def build_kaggle_cell1_source(
 ) -> list[str]:
     """Builds Kaggle Cell 1 script with embedded tarball fallback when private git clone fails."""
     has_token = bool(gh_token and "@" in repo_clone_url)
+    chunk_size = 4000
+    bundle_chunks = [
+        engine_bundle_b64[i:i + chunk_size]
+        for i in range(0, len(engine_bundle_b64), chunk_size)
+    ] if engine_bundle_b64 else []
+    bundle_expr = (
+        "ENGINE_BUNDLE_B64 = ''.join([\n"
+        + "".join(f"    {json.dumps(ch)},\n" for ch in bundle_chunks)
+        + "])\n"
+        if bundle_chunks
+        else "ENGINE_BUNDLE_B64 = ''\n"
+    )
     return [
         "import base64, io, os, sys, subprocess, tarfile\n",
         f"clone_url = {json.dumps(repo_clone_url)}\n",
         f"has_clone_token = {'True' if has_token else 'False'}\n",
         f"target_dir = {json.dumps(engine_dir)}\n",
-        f"ENGINE_BUNDLE_B64 = {json.dumps(engine_bundle_b64)}\n",
+        bundle_expr,
         "if os.path.exists(target_dir):\n",
         '    subprocess.run(["git", "-C", target_dir, "fetch", "--depth", "1", "origin", "main"], check=False)\n',
         '    subprocess.run(["git", "-C", target_dir, "reset", "--hard", "origin/main"], check=False)\n',
@@ -247,7 +302,7 @@ def main():
     print(f"   ⚙️ Compute:  {'CPU Unlimited' if is_cpu_only else 'GPU Tesla T4'}")
     print(f"   🏷️ Kernel:   {kaggle_user}/{kernel_slug}")
 
-    engine_bundle_b64 = build_engine_code_bundle(".")
+    engine_bundle_b64 = build_engine_code_bundle(".", novel_name=novel_name, mode=mode)
     notebook = {
         "cells": [
             {

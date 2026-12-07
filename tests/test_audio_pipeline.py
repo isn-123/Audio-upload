@@ -3655,9 +3655,18 @@ class TestOrvEndToEndPipelineFixes(unittest.TestCase):
         import trigger_kaggle as tk
 
         with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "fonts"), exist_ok=True)
             with open(os.path.join(tmp, "generate_and_upload.py"), "w", encoding="utf-8") as f:
                 f.write("# engine\n")
-            b64 = tk.build_engine_code_bundle(tmp)
+            with open(os.path.join(tmp, "trigger_kaggle.py"), "w", encoding="utf-8") as f:
+                f.write("# trigger\n")
+            with open(os.path.join(tmp, "fonts", "DejaVuSans.ttf"), "wb") as f:
+                f.write(b"0" * 500_000)
+            with open(os.path.join(tmp, "fonts", "Omniscient Reader's Viewpoint.otf"), "wb") as f:
+                f.write(b"ORV-FONT")
+            with open(os.path.join(tmp, "fonts", "Shadow Slave.otf"), "wb") as f:
+                f.write(b"SS-FONT")
+            b64 = tk.build_engine_code_bundle(tmp, novel_name="Omniscient Reader's Viewpoint", mode="audio_only")
             cell1_lines = tk.build_kaggle_cell1_source(
                 repo_clone_url="https://x-access-token:badtok@github.com/isn-123/Audio-upload.git",
                 engine_dir="/kaggle/working/engine",
@@ -3686,7 +3695,15 @@ class TestOrvEndToEndPipelineFixes(unittest.TestCase):
             self.assertIn("ENGINE_BUNDLE_B64", cell1_src)
             import base64
             with tarfile.open(fileobj=io.BytesIO(base64.b64decode(b64)), mode="r:gz") as tf:
-                self.assertIn("generate_and_upload.py", tf.getnames())
+                names = set(tf.getnames())
+                self.assertIn("generate_and_upload.py", names)
+                self.assertIn("fonts/Omniscient Reader's Viewpoint.otf", names)
+                self.assertNotIn("trigger_kaggle.py", names)
+                self.assertNotIn("fonts/DejaVuSans.ttf", names)
+                self.assertNotIn("fonts/Shadow Slave.otf", names)
+            ns = {}
+            exec(cell1_src.split("if os.path.exists(target_dir):", 1)[0], ns)
+            self.assertEqual(ns["ENGINE_BUNDLE_B64"], b64)
 
         # WAF 403 on /api/public/home falls back cleanly instead of throwing uncaught HTTPError
         with patch.dict(os.environ, {"NOVELS_STREAM_API_KEY": ""}, clear=False), \

@@ -179,7 +179,7 @@ jobs:
   advance-state-pointers:
     name: 💾 Auto-Advance state.json Pointers
     needs: [prepare-matrix, launch-kaggle-runners]
-    if: always() && github.event.inputs.mode != 'stitch_only'
+    if: ${{ needs.launch-kaggle-runners.result == 'success' && github.event.inputs.mode != 'stitch_only' }}
     runs-on: ubuntu-latest
     steps:
       - name: 📥 Checkout Repository
@@ -216,6 +216,9 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git pull --rebase origin main || true
           git add state.json
-          git diff --quiet && git diff --staged --quiet || (git commit -m "Auto-advance state.json to next batch [skip ci]" && git push origin main)
+          if ! git diff --staged --quiet; then
+            git commit -m "Auto-advance state.json to next batch [skip ci]"
+            git pull --rebase origin main || true
+            git push origin main
+          fi
