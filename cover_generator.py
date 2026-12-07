@@ -1063,11 +1063,16 @@ def refresh_hf_series_assets_and_thumbnails(
     # 2. Series cover.webp & poster.webp
     cov_p = os.path.join(work_dir, "cover.webp")
     pos_p = os.path.join(work_dir, "poster.webp")
+    series_meta = {
+        k: info[k]
+        for k in ("author", "genre", "status", "description")
+        if isinstance(info, dict) and info.get(k)
+    } or None
     series_recs = []
     if generate_series_cover(series_title, cov_p):
-        series_recs.append(_queue_image(cov_p, "series_cover", "cover.webp", existing_id=(None if rotate_ids else existing_role_ids.get("series_cover"))))
+        series_recs.append(_queue_image(cov_p, "series_cover", "cover.webp", existing_id=(None if rotate_ids else existing_role_ids.get("series_cover")), extra=series_meta))
     if generate_series_poster(series_title, pos_p):
-        series_recs.append(_queue_image(pos_p, "series_poster", "poster.webp", existing_id=(None if rotate_ids else existing_role_ids.get("series_poster"))))
+        series_recs.append(_queue_image(pos_p, "series_poster", "poster.webp", existing_id=(None if rotate_ids else existing_role_ids.get("series_poster")), extra=series_meta))
 
     for sr in series_recs:
         for old in list(db_records):
