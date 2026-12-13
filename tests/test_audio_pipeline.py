@@ -1877,6 +1877,77 @@ class TestOptimizationReconstructionAndSync(unittest.TestCase):
             "Lord of the Mysteries/sub1.dat",
         ])
 
+    def test_purge_specific_chapters_on_hf_preserves_other_chapters_and_series_assets(self):
+        import hf_uploader as hfu
+
+        db_records = [
+            {"id": "cov0", "role": "series_cover", "original_name": "cover.webp", "path": "Shadow Slave/cov0.dat"},
+            {"id": "pos0", "role": "series_poster", "original_name": "poster.webp", "path": "Shadow Slave/pos0.dat"},
+            {"id": "zip1", "role": "chapter_zip", "original_name": "Shadow Slave - Chapters 1-50.zip", "path": "Shadow Slave/zip1.dat", "chapters": list(range(1, 51))},
+            {"id": "real1", "role": "chapter_audio", "original_name": "Shadow Slave - Chapter 3263 - Fallen Tyrant.opus", "path": "Shadow Slave/real1.dat", "chapters": [3263]},
+            {"id": "fake8887a", "original_name": "Shadow Slave - Chapter 8887_ status.opus", "path": "Shadow Slave/fake8887a.dat"},
+            {"id": "fake8887s", "original_name": "Shadow Slave - Chapter 8887_ status_subtitles.srt", "path": "Shadow Slave/fake8887s.dat"},
+            {"id": "fake8888a", "original_name": "Shadow Slave - Chapter 8888_ status.opus", "path": "Shadow Slave/fake8888a.dat"},
+            {"id": "fake9999a", "role": "audio", "original_name": "Shadow Slave - Chapter 9999_ DEMO.opus", "path": "Shadow Slave/fake9999a.dat"},
+            {"id": "fake9999c", "role": "cover", "original_name": "Shadow Slave - Chapter 9999_ DEMO_cover.webp", "path": "Shadow Slave/fake9999c.dat"},
+        ]
+        repo_files = [
+            "Shadow Slave/db.json",
+            "Shadow Slave/cov0.dat",
+            "Shadow Slave/pos0.dat",
+            "Shadow Slave/zip1.dat",
+            "Shadow Slave/real1.dat",
+            "Shadow Slave/fake8887a.dat",
+            "Shadow Slave/fake8887s.dat",
+            "Shadow Slave/fake8888a.dat",
+            "Shadow Slave/fake9999a.dat",
+            "Shadow Slave/fake9999c.dat",
+        ]
+        commit_calls = []
+
+        class FakeApi:
+            def __init__(self, token=None):
+                pass
+            def list_repo_files(self, **kw):
+                return list(repo_files)
+            def create_commit(self, **kw):
+                commit_calls.append(kw["operations"])
+                return True
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_p = os.path.join(tmp, "db.json")
+            with open(db_p, "w", encoding="utf-8") as f:
+                json.dump(db_records, f)
+
+            with patch.dict(os.environ, {"HF_TOKEN": "hf_dummy"}), \
+                 patch.object(hfu, "HfApi", FakeApi), \
+                 patch.object(hfu, "hf_hub_download", return_value=db_p), \
+                 patch.object(hfu, "CommitOperationAdd", lambda path_in_repo, path_or_fileobj: ("add", path_in_repo, json.load(open(path_or_fileobj)))), \
+                 patch.object(hfu, "CommitOperationDelete", lambda path_in_repo: ("del", path_in_repo)):
+                dry_res = hfu.purge_novel_chapters_on_hf("Shadow Slave", chapters_filter="8887,8888,9999", dry_run=True)
+                self.assertEqual(commit_calls, [])
+                self.assertEqual(dry_res["matched_records"], 5)
+                self.assertEqual(dry_res["deleted_files"], 5)
+                self.assertEqual(dry_res["kept_records"], 4)
+
+                res = hfu.purge_novel_chapters_on_hf("Shadow Slave", chapters_filter="8887,8888,9999")
+                with self.assertRaises(ValueError):
+                    hfu.purge_novel_chapters_on_hf("Shadow Slave", chapters_filter="invalid-spec")
+
+        self.assertEqual(res["kept_records"], 4)
+        self.assertEqual(res["matched_records"], 5)
+        self.assertEqual(res["deleted_files"], 5)
+        kept_ids = [r["id"] for r in commit_calls[0][0][2]]
+        self.assertEqual(kept_ids, ["cov0", "pos0", "zip1", "real1"])
+        deleted_paths = [op[1] for batch in commit_calls[1:] for op in batch]
+        self.assertEqual(deleted_paths, [
+            "Shadow Slave/fake8887a.dat",
+            "Shadow Slave/fake8887s.dat",
+            "Shadow Slave/fake8888a.dat",
+            "Shadow Slave/fake9999a.dat",
+            "Shadow Slave/fake9999c.dat",
+        ])
+
     def test_lotm_precomputed_audit_covers_parts_1_to_33_cleanly(self):
         audit_path = os.path.join(REPO_ROOT, "audits", "lotm_precomputed.json")
         self.assertTrue(os.path.exists(audit_path))

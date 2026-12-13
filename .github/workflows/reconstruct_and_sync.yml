@@ -80,10 +80,14 @@ on:
         required: false
         default: ''
       purge_hf_chapters:
-        description: 'Delete all uploaded chapter blobs and chapter records on HF for the selected novel (use with parts=sync-only)'
+        description: 'Delete uploaded chapter blobs and records on HF for the selected novel (use with parts=sync-only; set purge_chapters_filter to delete only specific chapters)'
         required: false
         type: boolean
         default: false
+      purge_chapters_filter:
+        description: 'Optional comma/range chapter filter for purge_hf_chapters (e.g. 8887,8888,9999; blank deletes all chapter blobs)'
+        required: false
+        default: ''
       prune_single_duplicates:
         description: 'Delete redundant single-chapter HF files already covered by long-form releases (use with parts=sync-only)'
         required: false
@@ -323,8 +327,13 @@ jobs:
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_REPO: ausable14/DB
+          PURGE_CH: ${{ github.event.inputs.purge_chapters_filter || '' }}
         run: |
-          python3 -u hf_uploader.py --purge-chapters "${{ github.event.inputs.novel }}"
+          CMD=(python3 -u hf_uploader.py --purge-chapters "${{ github.event.inputs.novel }}")
+          if [ -n "$PURGE_CH" ]; then
+            CMD+=(--chapters "$PURGE_CH")
+          fi
+          "${CMD[@]}"
 
       - name: Prune Redundant Single-Chapter Duplicates Already in Long-Form (If Requested)
         if: ${{ github.event.inputs.prune_single_duplicates == 'true' && github.event.inputs.novel != 'both' }}

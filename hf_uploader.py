@@ -1406,6 +1406,52 @@ def upload_series_covers_to_hf(
     return uploaded
 
 
+def _parse_chapters_filter(chapters_spec) -> set[int] | None:
+    """Parses a comma/range chapter specification (e.g. '8887,8888,9999' or '1-200') safely."""
+    if chapters_spec is None:
+        return None
+    if isinstance(chapters_spec, (set, list, tuple)):
+        parsed = {int(x) for x in chapters_spec if str(x).strip().isdigit()}
+        if not parsed:
+            raise ValueError(f"Chapters filter resolved to an empty set: {chapters_spec!r}")
+        return parsed
+    raw = str(chapters_spec).strip()
+    if not raw:
+        return None
+    parsed = set()
+    for tok in raw.split(","):
+        tok = tok.strip()
+        if not tok:
+            continue
+        if "-" in tok:
+            a_s, b_s = [part.strip() for part in tok.split("-", 1)]
+            if a_s.isdigit() and b_s.isdigit():
+                lo, hi = int(a_s), int(b_s)
+                parsed.update(range(min(lo, hi), max(lo, hi) + 1))
+        elif tok.isdigit():
+            parsed.add(int(tok))
+    if not parsed:
+        raise ValueError(f"Invalid chapters filter (no chapter numbers found): {chapters_spec!r}")
+    return parsed
+
+
+def _record_chapters_set(rec: dict) -> set[int]:
+    chs = {int(c) for c in (rec.get("chapters") or []) if str(c).isdigit()}
+    for em in (rec.get("entries") or []):
+        if not isinstance(em, dict):
+            continue
+        em_s, em_e = em.get("start_chapter"), em.get("end_chapter")
+        if em_s is not None and em_e is not None and str(em_s).isdigit() and str(em_e).isdigit():
+            lo, hi = int(em_s), int(em_e)
+            chs.update(range(min(lo, hi), max(lo, hi) + 1))
+        elif em.get("chapter") is not None and str(em["chapter"]).isdigit():
+            chs.add(int(em["chapter"]))
+    if chs:
+        return chs
+    inferred = _infer_record_chapter(rec)
+    return {inferred} if inferred is not None else set()
+
+
 def purge_novel_chapters_on_hf(
     novel_name: str,
     repo_id: str = None,
@@ -1413,10 +1459,14 @@ def purge_novel_chapters_on_hf(
     repo_type: str = "dataset",
     keep_series_assets: bool = True,
     max_deletes_per_commit: int = 250,
+    chapters_filter=None,
+    dry_run: bool = False,
 ) -> dict:
     """
-    Removes all uploaded chapter blobs and chapter records inside `<novel_name>/` on HF
-    while optionally preserving `series_cover`, `series_poster`, `index.html`, and `db.json`.
+    Removes uploaded chapter blobs and chapter records inside `<novel_name>/` on HF.
+    When `chapters_filter` is omitted, purges all chapter blobs while optionally keeping
+    `series_cover` and `series_poster`. When `chapters_filter` is given (e.g. `'8887,8888,9999'`),
+    only records whose chapters belong exclusively to that set (and their exclusive blobs) are deleted.
     """
     token = token or os.getenv("HF_TOKEN")
     repo_id = repo_id or os.getenv("HF_REPO", "ausable14/DB")
@@ -1428,6 +1478,7 @@ def purge_novel_chapters_on_hf(
     if HfApi is None:
         raise ImportError("huggingface_hub package is not installed.")
 
+    target_chs = _parse_chapters_filter(chapters_filter)
     api = HfApi(token=token)
     db_filename = f"{folder}/db.json"
     existing_records = []
@@ -1450,17 +1501,67 @@ def purge_novel_chapters_on_hf(
 
     kept_records = []
     kept_paths = {db_filename, f"{folder}/index.html"}
-    if keep_series_assets:
+    dropped_records = []
+    dropped_paths = set()
+
+    if target_chs is not None:
         for rec in existing_records:
-            if isinstance(rec, dict) and rec.get("role") in ("series_cover", "series_poster"):
+            if not isinstance(rec, dict):
+                continue
+            if keep_series_assets and rec.get("role") in ("series_cover", "series_poster"):
                 kept_records.append(rec)
                 if rec.get("path"):
                     kept_paths.add(rec["path"])
+                continue
+            rec_chs = _record_chapters_set(rec)
+            if rec_chs and rec_chs.issubset(target_chs):
+                dropped_records.append(rec)
+                if rec.get("path"):
+                    dropped_paths.add(rec["path"])
+            else:
+                kept_records.append(rec)
+                if rec.get("path"):
+                    kept_paths.add(rec["path"])
+    else:
+        if keep_series_assets:
+            for rec in existing_records:
+                if isinstance(rec, dict) and rec.get("role") in ("series_cover", "series_poster"):
+                    kept_records.append(rec)
+                    if rec.get("path"):
+                        kept_paths.add(rec["path"])
 
     all_files = _hf_call_with_backoff(api.list_repo_files, repo_id=repo_id, repo_type=repo_type, label="HF list_repo_files")
-    delete_paths = sorted(p for p in all_files if p.startswith(f"{folder}/") and p not in kept_paths)
+    if target_chs is not None:
+        repo_file_set = set(all_files)
+        delete_paths = sorted(p for p in dropped_paths if p in repo_file_set and p not in kept_paths)
+        if not dropped_records and not delete_paths:
+            print(f"[i] [HF] No matching records or blobs found for chapters {sorted(target_chs)} in '{folder}/'.", flush=True)
+            return {
+                "novel": folder,
+                "kept_records": len(kept_records),
+                "matched_records": 0,
+                "deleted_files": 0,
+                "commits": 0,
+            }
+    else:
+        delete_paths = sorted(p for p in all_files if p.startswith(f"{folder}/") and p not in kept_paths)
+
+    if dry_run:
+        return {
+            "novel": folder,
+            "dry_run": True,
+            "kept_records": len(kept_records),
+            "matched_records": len(dropped_records) if target_chs is not None else len(delete_paths),
+            "deleted_files": len(delete_paths),
+            "commits": 0,
+        }
 
     tmp_db_path = f"tmp_purge_db_{os.getpid()}_{int(time.time())}.json"
+    commit_msg = (
+        f"Purge {len(dropped_records)} chapter record(s) from {folder}/db.json (chapters {sorted(target_chs)})"
+        if target_chs is not None
+        else f"Clear chapter records in {folder}/db.json (kept {len(kept_records)} series asset(s))"
+    )
     try:
         with open(tmp_db_path, "w", encoding="utf-8") as f:
             json.dump(kept_records, f, indent=2, ensure_ascii=False)
@@ -1470,7 +1571,7 @@ def purge_novel_chapters_on_hf(
                 repo_id,
                 repo_type,
                 [CommitOperationAdd(path_in_repo=db_filename, path_or_fileobj=tmp_db_path)],
-                f"Clear chapter records in {folder}/db.json (kept {len(kept_records)} series asset(s))",
+                commit_msg,
             )
         else:
             _hf_call_with_backoff(api.upload_file, path_or_fileobj=tmp_db_path, path_in_repo=db_filename, repo_id=repo_id, repo_type=repo_type, label="HF reset db.json")
@@ -1500,8 +1601,11 @@ def purge_novel_chapters_on_hf(
                 _hf_call_with_backoff(api.delete_file, path_in_repo=p, repo_id=repo_id, repo_type=repo_type, label=f"HF delete {os.path.basename(p)}")
                 commits += 1
 
-    print(f"[✓] [HF] Purged {len(delete_paths)} chapter file(s) from '{folder}/' in {commits} commit(s); kept {len(kept_records)} series record(s).", flush=True)
-    return {"novel": folder, "kept_records": len(kept_records), "deleted_files": len(delete_paths), "commits": commits}
+    print(f"[✓] [HF] Purged {len(delete_paths)} chapter file(s) from '{folder}/' in {commits} commit(s); kept {len(kept_records)} record(s).", flush=True)
+    res = {"novel": folder, "kept_records": len(kept_records), "deleted_files": len(delete_paths), "commits": commits}
+    if target_chs is not None:
+        res["matched_records"] = len(dropped_records)
+    return res
 
 
 def _normalize_asset_stem(name: str) -> str:
@@ -1724,16 +1828,7 @@ def repackage_novel_chapters_on_hf(
     if HfApi is None:
         raise ImportError("huggingface_hub package is not installed.")
 
-    allowed_chs = None
-    if chapters_filter:
-        allowed_chs = set()
-        for tok in str(chapters_filter).split(","):
-            tok = tok.strip()
-            if "-" in tok:
-                a, b = tok.split("-", 1)
-                allowed_chs.update(range(int(a), int(b) + 1))
-            elif tok.isdigit():
-                allowed_chs.add(int(tok))
+    allowed_chs = _parse_chapters_filter(chapters_filter)
 
     api = HfApi(token=token)
     db_filename = f"{folder}/db.json"
@@ -1919,18 +2014,23 @@ if __name__ == "__main__":
     parser.add_argument("file", nargs="?", help="File to upload")
     parser.add_argument("--repo", default=os.getenv("HF_REPO", "ausable14/DB"), help="HF Repo ID")
     parser.add_argument("--folder", default=os.getenv("HF_FOLDER", ""), help="Folder path inside repo")
-    parser.add_argument("--purge-chapters", metavar="NOVEL", help="Delete all uploaded chapter blobs and chapter records inside NOVEL/ on HF while keeping series cover/poster")
+    parser.add_argument("--purge-chapters", metavar="NOVEL", help="Delete uploaded chapter blobs and records inside NOVEL/ on HF (all chapters unless --chapters filter is given)")
     parser.add_argument("--repackage-zips", metavar="NOVEL", help="Repackage individual HF chapter files into bundled ZIP_STORED archives")
     parser.add_argument("--prune-single-duplicates", metavar="NOVEL", help="Delete standalone single-chapter files already covered by long-form multi-chapter releases")
     parser.add_argument("--uploaded-on", help="Optional UTC YYYY-MM-DD prefix filter for --prune-single-duplicates (e.g. 2026-12-04)")
     parser.add_argument("--dry-run", action="store_true", help="Inspect matches without modifying Hugging Face")
     parser.add_argument("--chapters-per-zip", type=int, default=50, help="Chapters per bundled ZIP archive (default: 50)")
-    parser.add_argument("--chapters", help="Optional chapter filter for --repackage-zips (e.g. 1-200)")
+    parser.add_argument("--chapters", help="Optional chapter filter for --repackage-zips or --purge-chapters (e.g. 1-200 or 8887,8888,9999)")
     parser.add_argument("--upload-telegram", action="store_true", help="Also upload created ZIP bundle(s) to Telegram")
     args = parser.parse_args()
 
     if args.purge_chapters:
-        res = purge_novel_chapters_on_hf(args.purge_chapters, repo_id=args.repo)
+        res = purge_novel_chapters_on_hf(
+            args.purge_chapters,
+            repo_id=args.repo,
+            chapters_filter=args.chapters,
+            dry_run=args.dry_run,
+        )
         print(json.dumps(res, indent=2))
     elif args.prune_single_duplicates:
         res = prune_redundant_single_chapters_on_hf(
