@@ -278,16 +278,85 @@ async function dispatchWorkflow(env, ghRepo, workflowFile, nextChapter) {
   return true;
 }
 
-export async function runWatcherCycle(env, { dryRun = false } = {}) {
+const LAST_RUN_CACHE_URL = 'https://watcher-lock.internal/ss-rentry/last-run';
+
+async function readLastRunSnapshot(cache) {
+  if (!cache) return null;
+  try {
+    const res = await cache.match(new Request(LAST_RUN_CACHE_URL));
+    if (!res) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+async function writeLastRunSnapshot(cache, snapshot) {
+  if (!cache) return;
+  await cache
+    .put(
+      new Request(LAST_RUN_CACHE_URL),
+      new Response(JSON.stringify(snapshot), {
+        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=86400' }
+      })
+    )
+    .catch(() => {});
+}
+
+export async function runWatcherCycle(env, { dryRun = false, statusMode = false } = {}) {
   const hfRepo = env.HF_REPO || 'ausable14/DB';
   const ghRepo = env.GH_REPO || 'isn-123/Audio-upload';
   const workflowFile = env.GH_WORKFLOW_FILE || 'shadow_slave_rentry.yml';
   const suffix = env.RENTRY_SUFFIX || 'ss';
   const floorCh = Number(env.FLOOR_CHAPTER || '3263') || 3263;
+  const cache = typeof caches !== 'undefined' ? caches.default : null;
 
   const hfMaxChapter = await fetchHfMaxChapter(hfRepo);
   const nextChapter = Math.max(floorCh, hfMaxChapter + 1);
   const probe = await probeRentryChapter(nextChapter, suffix);
+  const probeSummary = {
+    url: probe.url,
+    status: probe.status,
+    title: probe.title || '',
+    paragraphCount: probe.paragraphCount,
+    wordCount: probe.wordCount
+  };
+  const lastRun = statusMode ? await readLastRunSnapshot(cache) : null;
+
+  let ghCheck;
+  if (!env.GH_PAT) {
+    ghCheck = { ok: false, busy: false, reason: 'missing_gh_pat', error: 'GH_PAT secret is missing' };
+  } else {
+    try {
+      const ghState = await getActiveOrRecentDispatchState(env, ghRepo, workflowFile);
+      ghCheck = { ok: true, ...ghState };
+    } catch (err) {
+      ghCheck = {
+        ok: false,
+        busy: false,
+        reason: 'github_auth_error',
+        error: String(err?.message || err)
+      };
+    }
+  }
+
+  if (!ghCheck.ok) {
+    if (!dryRun) {
+      throw new Error(ghCheck.error);
+    }
+    return {
+      checkedAt: new Date().toISOString(),
+      hfMaxChapter,
+      nextChapter,
+      published: Boolean(probe.published),
+      dispatched: false,
+      reason: ghCheck.reason,
+      error: ghCheck.error,
+      ghAuth: { ok: false, error: ghCheck.error },
+      ...(lastRun ? { lastRun } : {}),
+      probe: probeSummary
+    };
+  }
 
   if (!probe.published) {
     return {
@@ -296,36 +365,28 @@ export async function runWatcherCycle(env, { dryRun = false } = {}) {
       nextChapter,
       published: false,
       dispatched: false,
-      probe: {
-        url: probe.url,
-        status: probe.status,
-        title: probe.title || '',
-        paragraphCount: probe.paragraphCount,
-        wordCount: probe.wordCount
-      }
+      ghAuth: { ok: true },
+      ...(lastRun ? { lastRun } : {}),
+      probe: probeSummary
     };
   }
 
-  if (dryRun || !env.GH_PAT) {
+  if (ghCheck.busy) {
     return {
       checkedAt: new Date().toISOString(),
       hfMaxChapter,
       nextChapter,
       published: true,
       dispatched: false,
-      reason: dryRun ? 'dry_run' : 'missing_gh_pat',
-      probe: {
-        url: probe.url,
-        status: probe.status,
-        title: probe.title || '',
-        paragraphCount: probe.paragraphCount,
-        wordCount: probe.wordCount
-      }
+      reason: ghCheck.reason,
+      activeRunId: ghCheck.activeRunId,
+      ghAuth: { ok: true },
+      ...(lastRun ? { lastRun } : {}),
+      probe: probeSummary
     };
   }
 
   // Short Edge Cache lock prevents rapid duplicate checks before GitHub API lists the new queued run
-  const cache = typeof caches !== 'undefined' ? caches.default : null;
   const lockReq = new Request(`https://watcher-lock.internal/ss-rentry/${nextChapter}`);
   if (cache) {
     const hit = await cache.match(lockReq);
@@ -337,21 +398,24 @@ export async function runWatcherCycle(env, { dryRun = false } = {}) {
         published: true,
         dispatched: false,
         reason: 'edge_cooldown_active',
-        probe: { url: probe.url, title: probe.title || '', wordCount: probe.wordCount }
+        ghAuth: { ok: true },
+        ...(lastRun ? { lastRun } : {}),
+        probe: probeSummary
       };
     }
   }
 
-  const ghState = await getActiveOrRecentDispatchState(env, ghRepo, workflowFile);
-  if (ghState.busy) {
+  if (dryRun) {
     return {
       checkedAt: new Date().toISOString(),
       hfMaxChapter,
       nextChapter,
       published: true,
       dispatched: false,
-      reason: ghState.reason,
-      activeRunId: ghState.activeRunId
+      reason: statusMode ? 'read_only_status' : 'dry_run',
+      ghAuth: { ok: true },
+      ...(lastRun ? { lastRun } : {}),
+      probe: probeSummary
     };
   }
 
@@ -370,6 +434,7 @@ export async function runWatcherCycle(env, { dryRun = false } = {}) {
     published: true,
     dispatched: true,
     workflow: workflowFile,
+    ghAuth: { ok: true },
     probe: { url: probe.url, title: probe.title || '', wordCount: probe.wordCount }
   };
 }
@@ -378,7 +443,7 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (request.method === 'GET' && (url.pathname === '/' || url.pathname === '/status')) {
-      const result = await runWatcherCycle(env, { dryRun: true });
+      const result = await runWatcherCycle(env, { dryRun: true, statusMode: true });
       return new Response(JSON.stringify(result, null, 2), {
         status: 200,
         headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }
@@ -396,7 +461,7 @@ export default {
         });
       }
       const dryRun = url.searchParams.get('dry') === '1';
-      const result = await runWatcherCycle(env, { dryRun });
+      const result = await runWatcherCycle(env, { dryRun, statusMode: false });
       return new Response(JSON.stringify(result, null, 2), {
         status: 200,
         headers: { 'Content-Type': 'application/json; charset=utf-8' }
@@ -410,9 +475,28 @@ export default {
   },
 
   async scheduled(_event, env, ctx) {
-    const task = runWatcherCycle(env, { dryRun: false }).catch((err) => {
-      console.error('[shadow-slave-rentry-watcher] scheduled error:', err?.message || err);
-    });
+    const cache = typeof caches !== 'undefined' ? caches.default : null;
+    const task = (async () => {
+      try {
+        const res = await runWatcherCycle(env, { dryRun: false, statusMode: false });
+        await writeLastRunSnapshot(cache, {
+          ranAt: res.checkedAt,
+          ok: true,
+          nextChapter: res.nextChapter,
+          published: res.published,
+          dispatched: res.dispatched,
+          reason: res.reason || (res.dispatched ? 'dispatched' : 'not_published')
+        });
+      } catch (err) {
+        const msg = String(err?.message || err);
+        console.error('[shadow-slave-rentry-watcher] scheduled error:', msg);
+        await writeLastRunSnapshot(cache, {
+          ranAt: new Date().toISOString(),
+          ok: false,
+          error: msg
+        });
+      }
+    })();
     if (ctx?.waitUntil) {
       ctx.waitUntil(task);
     } else {

@@ -3906,6 +3906,74 @@ class TestOrvEndToEndPipelineFixes(unittest.TestCase):
             self.assertEqual(hf_done_calls[0]["aud_size"], 7.5)
             self.assertGreaterEqual(len(progress_updates), 4)
 
+    def test_cf_rentry_watcher_surfaces_gh_auth_error_and_dispatches_when_valid(self):
+        import subprocess
+
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        watcher_js = os.path.join(repo_root, "cf_rentry_watcher", "index.js")
+        js_test = r"""
+import assert from 'node:assert/strict';
+import worker from './cf_rentry_watcher/index.js';
+
+const dbJson = JSON.stringify([
+  { role: 'chapter_audio', original_name: 'Shadow Slave - Chapter 3268 - Crossroads.opus', chapters: [3268] }
+]);
+const longParas = Array.from({ length: 10 }, (_, i) => `<p>Paragraph ${i + 1}: Sunny stood atop the obsidian wall with Nephis watching the horizon.</p>`).join('');
+const rentryHtml = `<html><head><title>3269 Dreadful Deterrence</title></head><body><article><h1>3269 Dreadful Deterrence</h1>${longParas}</article></body></html>`;
+
+let dispatched = false;
+globalThis.fetch = async (url, opts = {}) => {
+  const u = String(url);
+  if (u.includes('db.json')) {
+    return new Response(dbJson, { status: 200 });
+  }
+  if (u.includes('rentry.org/3269ss')) {
+    return new Response(rentryHtml, { status: 200 });
+  }
+  if (u.includes('/actions/workflows/') && u.includes('/runs')) {
+    const auth = opts?.headers?.Authorization || '';
+    if (auth.includes('bad_tok')) {
+      return new Response('Bad credentials', { status: 401 });
+    }
+    return new Response(JSON.stringify({ workflow_runs: [] }), { status: 200 });
+  }
+  if (u.includes('/dispatches')) {
+    dispatched = true;
+    return new Response('', { status: 204 });
+  }
+  throw new Error('Unexpected fetch: ' + u);
+};
+
+// 1. Expired/bad GH_PAT must surface github_auth_error in GET /status (never masked as dry_run)
+const badRes = await worker.fetch(new Request('https://watcher.test/status'), { GH_PAT: 'bad_tok' });
+const badBody = await badRes.json();
+assert.equal(badBody.reason, 'github_auth_error');
+assert.equal(badBody.ghAuth.ok, false);
+assert.match(badBody.error, /HTTP 401/);
+
+// 2. Valid GH_PAT on GET /status reports read_only_status + ghAuth.ok without dispatching
+const statusRes = await worker.fetch(new Request('https://watcher.test/status'), { GH_PAT: 'good_tok' });
+const statusBody = await statusRes.json();
+assert.equal(statusBody.nextChapter, 3269);
+assert.equal(statusBody.published, true);
+assert.equal(statusBody.dispatched, false);
+assert.equal(statusBody.reason, 'read_only_status');
+assert.equal(statusBody.ghAuth.ok, true);
+assert.equal(dispatched, false);
+
+// 3. Scheduled cron dispatches Chapter 3269 cleanly
+await worker.scheduled({}, { GH_PAT: 'good_tok' }, null);
+assert.equal(dispatched, true);
+"""
+        proc = subprocess.run(
+            ["node", "--input-type=module", "-e", js_test],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        self.assertEqual(proc.returncode, 0, msg=f"stderr:\n{proc.stderr}\nstdout:\n{proc.stdout}")
+
 
 if __name__ == "__main__":
     unittest.main()

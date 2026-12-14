@@ -10,7 +10,7 @@ Lightweight standalone Cloudflare Worker (`shadow-slave-rentry-watcher`) complet
 - When a real published chapter is detected, checks GitHub Actions runs on `shadow_slave_rentry.yml` so no duplicate run is queued, and dispatches `workflow_dispatch` using the `GH_PAT` Worker secret.
 
 ## Endpoints
-- `GET /` or `GET /status` — Read-only JSON diagnostic status (does not dispatch GitHub workflows or expose secrets).
+- `GET /` or `GET /status` — Read-only JSON diagnostic status (verifies `GH_PAT` auth, checks active GitHub workflow runs, and includes cached `lastRun` cron diagnostics without dispatching workflows or exposing secrets).
 - `POST /check` — Authenticated manual probe/dispatch endpoint (`Authorization: Bearer <token>`; pass `?dry=1` for dry-run).
 
 ## Worker Bindings / Secrets
