@@ -6,7 +6,7 @@
   "bitrate": 64,
   "speed": 1.0,
   "latency": "balanced",
-  "expressions": false,
+  "expressions": true,
   "ambient_audio": "none",
   "ambient_volume": 0.0,
   "max_words_per_chunk": 100,
