@@ -1,12 +1,28 @@
 /**
  * Standalone Cloudflare Worker: Shadow Slave Rentry Chapter Watcher
  *
- * Runs on a free 5-minute Cron Trigger (and read-only status endpoint GET /) completely
- * decoupled from `novels-stream`. Polls HF `Shadow Slave/db.json` for the latest uploaded
- * chapter, probes `<next>ss` on Rentry (`rentry.org` with `rentry.co` fallback), ignores
- * pre-created empty placeholders, and triggers `shadow_slave_rentry.yml` via GitHub Actions
- * `workflow_dispatch` ONLY when a real new chapter with story text has arrived.
+ * Runs on a free 5-minute Cron Trigger (and read-only status endpoint GET /status)
+ * completely decoupled from `novels-stream`.
+ *
+ * Preserves existing behavior:
+ * 1. Polls HF `Shadow Slave/db.json` for latest uploaded chapter.
+ * 2. Probes `<next>ss` on Rentry (`rentry.org` with `rentry.co` fallback).
+ * 3. Dispatches `shadow_slave_rentry.yml` via GitHub Actions `workflow_dispatch`.
+ *
+ * Additive features (each isolated in its own try/catch with D1 persistence):
+ * 4. Uploads complete chapter `.txt` files to Telegram (`<N> - <Title>.txt`).
+ * 5. Publishes complete chapters on Telegraph (official API) and pairs the link with Telegram.
+ * 6. Forwards new messages + attachments from 3 configured Discord channels via official Bot REST API.
  */
+
+import { getPublishingStats, getWatcherMeta, setWatcherMeta } from './db.js';
+import { getDiscordStatusSummary, runDiscordForwarderCycle } from './discord_forwarder.js';
+import {
+  buildChapterTxtContent,
+  createTelegraphAccount,
+  processPendingChapterRetries,
+  publishChapterToTelegramAndTelegraph
+} from './publisher.js';
 
 const DEFAULT_HEADERS = {
   'User-Agent': 'ShadowSlaveRentryWatcher/1.0 (+https://github.com/isn-123/Audio-upload)',
@@ -35,7 +51,7 @@ function decodeHtmlEntities(input) {
 }
 
 function stripTags(html) {
-  return decodeHtmlEntities(String(html || '').replace(/<[^>]*>/g, ' '))
+  return decodeHtmlEntities(String(html || '').replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]*>/g, ' '))
     .replace(/¶/g, '')
     .replace(/\s+/g, ' ')
     .trim();
@@ -68,6 +84,8 @@ export function parseRentryArticleHtml(htmlText, expectedChapter = null) {
       chapter: expectedChapter,
       title: '',
       published: false,
+      paragraphs: [],
+      formattedText: '',
       paragraphCount: 0,
       wordCount: 0,
       nextSlug: null
@@ -77,6 +95,7 @@ export function parseRentryArticleHtml(htmlText, expectedChapter = null) {
   const artMatch = /<article\b[^>]*>([\s\S]*?)<\/article>/i.exec(rawHtml);
   const articleHtml = artMatch ? artMatch[1] : rawHtml;
   const cleanedArt = articleHtml
+    .replace(/<(script|style|noscript|svg)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
     .replace(/<a\b[^>]*class=["'][^"']*headerlink[^"']*["'][^>]*>[\s\S]*?<\/a>/gi, '')
     .replace(/<div\b[^>]*class=["'][^"']*\bwarning-box\b[^"']*["'][^>]*>[\s\S]*$/gi, '');
 
@@ -99,7 +118,7 @@ export function parseRentryArticleHtml(htmlText, expectedChapter = null) {
     const textOnly = stripTags(inner);
     if (!textOnly) continue;
 
-    // Detect Rentry prev/next link paragraphs (`3261 Good Tea`, `3263ss`, `<a href="https://rentry.co/...">`)
+    // Detect Rentry prev/next link paragraphs (`3280 Life and Death`, `3282ss`, `<a href="https://rentry.co/...">`)
     const linkMatch = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/i.exec(inner);
     if (linkMatch) {
       const href = linkMatch[1] || '';
@@ -132,16 +151,25 @@ export function parseRentryArticleHtml(htmlText, expectedChapter = null) {
         continue;
       }
     }
+    // Skip duplicate heading line repeated as a plain paragraph
+    if (chapter !== null && title) {
+      const normHead = `${chapter}${title}`.replace(/\W+/g, '').toLowerCase();
+      const normTxt = textOnly.replace(/\W+/g, '').toLowerCase();
+      if (normTxt === normHead) continue;
+    }
     paragraphs.push(textOnly);
   }
 
   const wordCount = paragraphs.reduce((acc, p) => acc + p.split(/\s+/).filter(Boolean).length, 0);
   const published = paragraphs.length >= 3 && wordCount >= 80 && (Boolean(title) || paragraphs.length >= 8);
+  const formattedText = published ? buildChapterTxtContent(chapter, title, paragraphs) : '';
 
   return {
     chapter,
     title,
     published,
+    paragraphs,
+    formattedText,
     paragraphCount: paragraphs.length,
     wordCount,
     nextSlug
@@ -206,7 +234,7 @@ export async function probeRentryChapter(chapterNum, suffix = 'ss') {
     try {
       const res = await fetch(url, { headers: DEFAULT_HEADERS });
       if (res.status === 404) {
-        return { url, slug, status: 404, published: false, paragraphCount: 0, wordCount: 0 };
+        return { url, slug, status: 404, published: false, paragraphs: [], formattedText: '', paragraphCount: 0, wordCount: 0 };
       }
       if (res.ok) {
         const parsed = parseRentryArticleHtml(await res.text(), chapterNum);
@@ -216,7 +244,7 @@ export async function probeRentryChapter(chapterNum, suffix = 'ss') {
       // Try fallback mirror
     }
   }
-  return { url: `https://rentry.org/${slug}`, slug, status: -1, published: false, paragraphCount: 0, wordCount: 0 };
+  return { url: `https://rentry.org/${slug}`, slug, status: -1, published: false, paragraphs: [], formattedText: '', paragraphCount: 0, wordCount: 0 };
 }
 
 async function getActiveOrRecentDispatchState(env, ghRepo, workflowFile) {
@@ -280,7 +308,15 @@ async function dispatchWorkflow(env, ghRepo, workflowFile, nextChapter) {
 
 const LAST_RUN_CACHE_URL = 'https://watcher-lock.internal/ss-rentry/last-run';
 
-async function readLastRunSnapshot(cache) {
+async function readLastRunSnapshot(db, cache) {
+  if (db) {
+    try {
+      const fromDb = await getWatcherMeta(db, 'last_run');
+      if (fromDb) return fromDb;
+    } catch {
+      // fall through to edge cache
+    }
+  }
   if (!cache) return null;
   try {
     const res = await cache.match(new Request(LAST_RUN_CACHE_URL));
@@ -291,16 +327,68 @@ async function readLastRunSnapshot(cache) {
   }
 }
 
-async function writeLastRunSnapshot(cache, snapshot) {
-  if (!cache) return;
-  await cache
-    .put(
-      new Request(LAST_RUN_CACHE_URL),
-      new Response(JSON.stringify(snapshot), {
-        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=86400' }
-      })
-    )
-    .catch(() => {});
+async function writeLastRunSnapshot(db, cache, snapshot) {
+  if (db) {
+    await setWatcherMeta(db, 'last_run', snapshot).catch(() => {});
+  }
+  if (cache) {
+    await cache
+      .put(
+        new Request(LAST_RUN_CACHE_URL),
+        new Response(JSON.stringify(snapshot), {
+          headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=86400' }
+        })
+      )
+      .catch(() => {});
+  }
+}
+
+async function timingSafeTokenEqual(provided, expected) {
+  const enc = new TextEncoder();
+  const [aHash, bHash] = await Promise.all([
+    crypto.subtle.digest('SHA-256', enc.encode(String(provided || ''))),
+    crypto.subtle.digest('SHA-256', enc.encode(String(expected || '')))
+  ]);
+  const a = new Uint8Array(aHash);
+  const b = new Uint8Array(bHash);
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    diff |= a[i] ^ b[i];
+  }
+  return diff === 0;
+}
+
+async function isAuthorizedRequest(request, env) {
+  const expected = String(env?.WATCHER_ADMIN_TOKEN || env?.GH_PAT || '').trim();
+  const auth = request.headers.get('authorization') || '';
+  const provided = auth.replace(/^Bearer\s+/i, '').trim();
+  if (!expected || !provided) return false;
+  return await timingSafeTokenEqual(provided, expected);
+}
+
+async function publishNewChaptersSequence(env, startProbe, { suffix = 'ss', maxChapters = 5 } = {}) {
+  const db = env?.WATCHER_DB;
+  if (!db) return { skipped: true, reason: 'missing_watcher_db_binding', results: [] };
+
+  const results = [];
+  // 1. Retry any previously failed/partial chapters first
+  const retries = await processPendingChapterRetries(env, db, (chNum) => probeRentryChapter(chNum, suffix), { limit: 3 });
+  results.push(...retries);
+
+  // 2. Publish newly detected chapter and walk sequential next chapters if a multi-chapter drop arrived
+  let curProbe = startProbe;
+  let walked = 0;
+  while (curProbe?.published && walked < Math.max(1, Number(maxChapters) || 5)) {
+    const pubRes = await publishChapterToTelegramAndTelegraph(env, db, curProbe);
+    results.push(pubRes);
+    walked += 1;
+
+    const nextCh = Number(curProbe.chapter) + 1;
+    if (!Number.isFinite(nextCh) || walked >= maxChapters) break;
+    curProbe = await probeRentryChapter(nextCh, suffix);
+  }
+
+  return { skipped: false, results };
 }
 
 export async function runWatcherCycle(env, { dryRun = false, statusMode = false } = {}) {
@@ -310,6 +398,7 @@ export async function runWatcherCycle(env, { dryRun = false, statusMode = false 
   const suffix = env.RENTRY_SUFFIX || 'ss';
   const floorCh = Number(env.FLOOR_CHAPTER || '3263') || 3263;
   const cache = typeof caches !== 'undefined' ? caches.default : null;
+  const db = env?.WATCHER_DB || null;
 
   const hfMaxChapter = await fetchHfMaxChapter(hfRepo);
   const nextChapter = Math.max(floorCh, hfMaxChapter + 1);
@@ -321,7 +410,18 @@ export async function runWatcherCycle(env, { dryRun = false, statusMode = false 
     paragraphCount: probe.paragraphCount,
     wordCount: probe.wordCount
   };
-  const lastRun = statusMode ? await readLastRunSnapshot(cache) : null;
+  const lastRun = statusMode ? await readLastRunSnapshot(db, cache) : null;
+  const statusExtras = statusMode
+    ? {
+        publishing: {
+          telegramConfigured: Boolean(String(env.TELEGRAM_BOT_TOKEN || '').trim() && String(env.TELEGRAM_CHAT_ID || '').trim()),
+          telegramChannel: env.TELEGRAM_CHANNEL_USERNAME || env.TELEGRAM_CHAT_ID || '',
+          telegraphConfigured: Boolean(String(env.TELEGRAPH_ACCESS_TOKEN || '').trim()),
+          ...(db ? await getPublishingStats(db).catch((e) => ({ storageBound: true, error: String(e?.message || e) })) : { storageBound: false })
+        },
+        discord: await getDiscordStatusSummary(env, db)
+      }
+    : {};
 
   let ghCheck;
   if (!env.GH_PAT) {
@@ -354,7 +454,8 @@ export async function runWatcherCycle(env, { dryRun = false, statusMode = false 
       error: ghCheck.error,
       ghAuth: { ok: false, error: ghCheck.error },
       ...(lastRun ? { lastRun } : {}),
-      probe: probeSummary
+      probe: probeSummary,
+      ...statusExtras
     };
   }
 
@@ -367,7 +468,8 @@ export async function runWatcherCycle(env, { dryRun = false, statusMode = false 
       dispatched: false,
       ghAuth: { ok: true },
       ...(lastRun ? { lastRun } : {}),
-      probe: probeSummary
+      probe: probeSummary,
+      ...statusExtras
     };
   }
 
@@ -382,7 +484,8 @@ export async function runWatcherCycle(env, { dryRun = false, statusMode = false 
       activeRunId: ghCheck.activeRunId,
       ghAuth: { ok: true },
       ...(lastRun ? { lastRun } : {}),
-      probe: probeSummary
+      probe: probeSummary,
+      ...statusExtras
     };
   }
 
@@ -400,7 +503,8 @@ export async function runWatcherCycle(env, { dryRun = false, statusMode = false 
         reason: 'edge_cooldown_active',
         ghAuth: { ok: true },
         ...(lastRun ? { lastRun } : {}),
-        probe: probeSummary
+        probe: probeSummary,
+        ...statusExtras
       };
     }
   }
@@ -415,7 +519,8 @@ export async function runWatcherCycle(env, { dryRun = false, statusMode = false 
       reason: statusMode ? 'read_only_status' : 'dry_run',
       ghAuth: { ok: true },
       ...(lastRun ? { lastRun } : {}),
-      probe: probeSummary
+      probe: probeSummary,
+      ...statusExtras
     };
   }
 
@@ -439,64 +544,154 @@ export async function runWatcherCycle(env, { dryRun = false, statusMode = false 
   };
 }
 
+function jsonResponse(payload, status = 200) {
+  return new Response(JSON.stringify(payload, null, 2), {
+    status,
+    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }
+  });
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (request.method === 'GET' && (url.pathname === '/' || url.pathname === '/status')) {
       const result = await runWatcherCycle(env, { dryRun: true, statusMode: true });
-      return new Response(JSON.stringify(result, null, 2), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }
-      });
+      return jsonResponse(result, 200);
     }
 
     if (request.method === 'POST' && url.pathname === '/check') {
-      const expected = (env.WATCHER_ADMIN_TOKEN || env.GH_PAT || '').trim();
-      const auth = request.headers.get('authorization') || '';
-      const token = auth.replace(/^Bearer\s+/i, '').trim();
-      if (!expected || token !== expected) {
-        return new Response(JSON.stringify({ error: 'Unauthorized' }), {
-          status: 401,
-          headers: { 'Content-Type': 'application/json' }
-        });
+      if (!(await isAuthorizedRequest(request, env))) {
+        return jsonResponse({ error: 'Unauthorized' }, 401);
       }
       const dryRun = url.searchParams.get('dry') === '1';
       const result = await runWatcherCycle(env, { dryRun, statusMode: false });
-      return new Response(JSON.stringify(result, null, 2), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json; charset=utf-8' }
-      });
+      return jsonResponse(result, 200);
     }
 
-    return new Response(JSON.stringify({ service: 'shadow-slave-rentry-watcher', statusPath: '/status' }), {
-      status: 404,
-      headers: { 'Content-Type': 'application/json' }
-    });
+    if (request.method === 'POST' && url.pathname === '/admin/telegraph/init') {
+      if (!(await isAuthorizedRequest(request, env))) {
+        return jsonResponse({ error: 'Unauthorized' }, 401);
+      }
+      const force = url.searchParams.get('force') === '1';
+      if (env.TELEGRAPH_ACCESS_TOKEN && !force) {
+        return jsonResponse({ ok: true, alreadyConfigured: true });
+      }
+      const account = await createTelegraphAccount(env, {
+        shortName: 'ShadowSlave',
+        authorName: env.TELEGRAPH_AUTHOR_NAME || 'Shadow Slave',
+        authorUrl: env.TELEGRAM_CHANNEL_USERNAME
+          ? `https://t.me/${String(env.TELEGRAM_CHANNEL_USERNAME).replace(/^@/, '')}`
+          : 'https://t.me/NS_Shadow_Slave'
+      });
+      return jsonResponse({ ok: true, account }, 200);
+    }
+
+    if (request.method === 'POST' && url.pathname === '/admin/publish-chapter') {
+      if (!(await isAuthorizedRequest(request, env))) {
+        return jsonResponse({ error: 'Unauthorized' }, 401);
+      }
+      const chParam = Number(url.searchParams.get('chapter'));
+      if (!Number.isFinite(chParam) || chParam < 1) {
+        return jsonResponse({ error: 'Provide ?chapter=<number>' }, 400);
+      }
+      const force = url.searchParams.get('force') === '1';
+      const dryRun = url.searchParams.get('dry') === '1';
+      const suffix = env.RENTRY_SUFFIX || 'ss';
+      const probe = await probeRentryChapter(chParam, suffix);
+      const res = await publishChapterToTelegramAndTelegraph(env, env?.WATCHER_DB || null, probe, { force, dryRun });
+      return jsonResponse(res, res.ok || res.skipped ? 200 : 502);
+    }
+
+    if (request.method === 'POST' && url.pathname === '/admin/discord-check') {
+      if (!(await isAuthorizedRequest(request, env))) {
+        return jsonResponse({ error: 'Unauthorized' }, 401);
+      }
+      const dryRun = url.searchParams.get('dry') === '1';
+      const res = await runDiscordForwarderCycle(env, env?.WATCHER_DB || null, { dryRun });
+      return jsonResponse(res, 200);
+    }
+
+    return jsonResponse({ service: 'shadow-slave-rentry-watcher', statusPath: '/status' }, 404);
   },
 
   async scheduled(_event, env, ctx) {
     const cache = typeof caches !== 'undefined' ? caches.default : null;
+    const db = env?.WATCHER_DB || null;
+    const suffix = env.RENTRY_SUFFIX || 'ss';
+    const hfRepo = env.HF_REPO || 'ausable14/DB';
+    const floorCh = Number(env.FLOOR_CHAPTER || '3263') || 3263;
+    const maxPublish = Number(env.MAX_PUBLISH_PER_CYCLE || '5') || 5;
+
     const task = (async () => {
+      const snapshot = {
+        ranAt: new Date().toISOString(),
+        ok: true,
+        nextChapter: null,
+        published: false,
+        dispatched: false,
+        reason: '',
+        publishing: null,
+        discord: null
+      };
+
+      // 1. Existing Rentry -> GitHub Actions audiobook dispatch (preserved intact)
       try {
         const res = await runWatcherCycle(env, { dryRun: false, statusMode: false });
-        await writeLastRunSnapshot(cache, {
-          ranAt: res.checkedAt,
-          ok: true,
-          nextChapter: res.nextChapter,
-          published: res.published,
-          dispatched: res.dispatched,
-          reason: res.reason || (res.dispatched ? 'dispatched' : 'not_published')
-        });
+        snapshot.ranAt = res.checkedAt;
+        snapshot.nextChapter = res.nextChapter;
+        snapshot.published = res.published;
+        snapshot.dispatched = res.dispatched;
+        snapshot.reason = res.reason || (res.dispatched ? 'dispatched' : 'not_published');
       } catch (err) {
         const msg = String(err?.message || err);
-        console.error('[shadow-slave-rentry-watcher] scheduled error:', msg);
-        await writeLastRunSnapshot(cache, {
-          ranAt: new Date().toISOString(),
-          ok: false,
-          error: msg
-        });
+        snapshot.ok = false;
+        snapshot.error = msg;
+        console.error(JSON.stringify({ event: 'scheduled_watcher_error', error: msg }));
       }
+
+      // 2. Independent TXT + Telegraph publishing pipeline (runs even if GH dispatch errored)
+      try {
+        let startCh = snapshot.nextChapter;
+        if (!startCh) {
+          const maxHf = await fetchHfMaxChapter(hfRepo);
+          startCh = Math.max(floorCh, maxHf + 1);
+          snapshot.nextChapter = startCh;
+        }
+        const pubProbe = await probeRentryChapter(startCh, suffix);
+        const pubOut = await publishNewChaptersSequence(env, pubProbe, { suffix, maxChapters: maxPublish });
+        snapshot.publishing = {
+          skipped: pubOut.skipped,
+          processed: pubOut.results.length,
+          uploaded: pubOut.results.filter((r) => r?.didTxt).length,
+          telegraphCreated: pubOut.results.filter((r) => r?.didTelegraph).length,
+          errors: pubOut.results.filter((r) => r && !r.ok && !r.skipped).length
+        };
+      } catch (err) {
+        const msg = String(err?.message || err);
+        snapshot.publishing = { error: msg };
+        console.error(JSON.stringify({ event: 'scheduled_publishing_error', error: msg }));
+      }
+
+      // 3. Independent Discord-to-Telegram forwarder (never disrupts chapter watching)
+      try {
+        const discOut = await runDiscordForwarderCycle(env, db, { dryRun: false });
+        snapshot.discord = discOut.enabled
+          ? {
+              enabled: true,
+              forwarded: discOut.forwarded,
+              retried: discOut.retried,
+              failed: discOut.failed
+            }
+          : { enabled: false, reason: discOut.reason };
+      } catch (err) {
+        const msg = String(err?.message || err);
+        snapshot.discord = { error: msg };
+        console.error(JSON.stringify({ event: 'scheduled_discord_error', error: msg }));
+      }
+
+      await writeLastRunSnapshot(db, cache, snapshot);
     })();
+
     if (ctx?.waitUntil) {
       ctx.waitUntil(task);
     } else {

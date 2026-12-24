@@ -2,16 +2,42 @@
   "$schema": "../node_modules/wrangler/config-schema.json",
   "name": "shadow-slave-rentry-watcher",
   "main": "index.js",
-  "compatibility_date": "2026-12-01",
+  "compatibility_date": "2026-12-24",
+  "d1_databases": [
+    {
+      "binding": "WATCHER_DB",
+      "database_name": "shadow-slave-watcher-db",
+      "database_id": "9d9fba55-aa8c-44e3-9cb2-ae52d2d218d9"
+    }
+  ],
   "vars": {
     "HF_REPO": "ausable14/DB",
     "GH_REPO": "isn-123/Audio-upload",
     "GH_WORKFLOW_FILE": "shadow_slave_rentry.yml",
     "RENTRY_SUFFIX": "ss",
-    "FLOOR_CHAPTER": "3263"
+    "FLOOR_CHAPTER": "3263",
+    "TELEGRAM_CHAT_ID": "-1005805178570",
+    "TELEGRAM_CHANNEL_USERNAME": "@NS_Shadow_Slave",
+    "TELEGRAPH_API_BASE": "https://api.telegra.ph",
+    "TELEGRAPH_AUTHOR_NAME": "Shadow Slave",
+    "MAX_PUBLISH_PER_CYCLE": "5",
+    "DISCORD_ENABLED": "true",
+    "DISCORD_GUILD_ID": "982182985862377522",
+    "DISCORD_CHANNELS": "[{\"id\":\"982237628168540210\",\"enabled\":true},{\"id\":\"982238059359797278\",\"enabled\":true},{\"id\":\"1541500699492487238\",\"enabled\":true}]"
   },
   "observability": {
-    "enabled": true
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1,
+      "persist": true,
+      "invocation_logs": true
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    }
   },
   "triggers": {
     "crons": ["*/5 * * * *"]
