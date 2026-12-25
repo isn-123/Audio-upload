@@ -17,10 +17,7 @@ Lightweight standalone Cloudflare Worker (`shadow-slave-rentry-watcher`) complet
    - Delivers both the Telegraph link and the `.txt` attachment in one Telegram channel post (`editMessageCaption` syncs the link if Telegraph succeeds on a later retry).
 4. **Independent Discord-to-Telegram Forwarder (`discord_forwarder.js`)**
    - Uses the official Discord Bot REST API v10 (`Authorization: Bot <token>` — no user tokens or self-bots).
-   - Preconfigured for server `982182985862377522` and channels:
-     - `982237628168540210`
-     - `982238059359797278`
-     - `1541500699492487238`
+   - Live configuration mirrors all three followed Guilty Guild Announcement channels (`982237628168540210` `#announcements`, `982238059359797278` `#chapter_updates`, and `1541500699492487238` `#wc_chapter_updates` from guild `982182985862377522`) into server `1552625222195224576`, channel `1552625223684067330` (`#general`), read via bot `Free_Slave` (`1585964209659715624`). *(The code defaults in `discord_forwarder.js` still retain the original three source channel IDs.)*
    - Individual channels can be enabled/disabled via the `DISCORD_CHANNELS` JSON var.
    - Snapshots the latest message ID on first poll so historical messages are never forwarded.
    - Preserves text, links, basic markdown formatting, channel name, author display name, embeds, image attachments (`sendPhoto` <= 10 MB), and documents (`sendDocument` <= 20 MB Worker memory safety cap, with link fallback if larger or unavailable).

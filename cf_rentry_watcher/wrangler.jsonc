@@ -22,8 +22,8 @@
     "TELEGRAPH_AUTHOR_NAME": "Shadow Slave",
     "MAX_PUBLISH_PER_CYCLE": "5",
     "DISCORD_ENABLED": "true",
-    "DISCORD_GUILD_ID": "982182985862377522",
-    "DISCORD_CHANNELS": "[{\"id\":\"982237628168540210\",\"enabled\":true},{\"id\":\"982238059359797278\",\"enabled\":true},{\"id\":\"1541500699492487238\",\"enabled\":true}]"
+    "DISCORD_GUILD_ID": "1552625222195224576",
+    "DISCORD_CHANNELS": "[{\"id\":\"1552625223684067330\",\"enabled\":true,\"label\":\"general\"}]"
   },
   "observability": {
     "enabled": true,
